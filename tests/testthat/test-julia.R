@@ -38,3 +38,14 @@ test_that("stiff and stochastic Julia solvers run with events", {
   expect_equal(n$t_end, 40)
   expect_error(eed_simulate(cs$model, cs$state, c(0, 1), ev, backend = "rtmb", noise = eed_noise(0.1)), "Julia")
 })
+
+test_that("the Julia backend stops runaway richness the same way", {
+  julia_ready()
+  g <- gaussian_model()
+  st <- eed_state(matrix(0, 1, 1), 0.1)
+  ev <- eed_events(speciation_rate = 0.2, jump_sd = 0.05, max_species = 10)
+  expect_warning(j <- eed_simulate(g, st, seq(0, 500, 10), ev, backend = "julia", seed = 1), "carrying capacity")
+  r <- suppressWarnings(eed_simulate(g, st, seq(0, 500, 10), ev, backend = "rtmb", seed = 1))
+  expect_identical(j$stopped, "max_species")
+  expect_equal(j$t_end, r$t_end, tolerance = 1e-6)
+})

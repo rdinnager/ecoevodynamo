@@ -28,3 +28,14 @@ test_that("extinction removes species at the threshold", {
   expect_false(any(ext$id %in% s$final$ids))
   expect_true(all(s$final$N > 1e-3))
 })
+
+test_that("runaway richness stops the run with an explanatory warning", {
+  g <- gaussian_model()
+  st <- eed_state(matrix(0, 1, 1), 0.1)
+  ev <- eed_events(speciation_rate = 0.2, jump_sd = 0.05, max_species = 10)
+  expect_warning(s <- eed_simulate(g, st, seq(0, 500, 10), ev, backend = "rtmb", seed = 1),
+                 "carrying capacity")
+  expect_identical(s$stopped, "max_species")
+  expect_lt(s$t_end, 500)
+  expect_equal(length(s$final$ids), 11)
+})

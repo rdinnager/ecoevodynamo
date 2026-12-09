@@ -142,9 +142,6 @@ run_julia <- function(model, state, times, events, streams, noise, method, rtol,
   if (!r$retcode %in% c("Success", "Terminated")) {
     warning("Julia solver returned ", r$retcode, "; returning what was computed.", call. = FALSE)
   }
-  if (isTRUE(r$hit_max_species)) {
-    warning("Reached `max_species` (", events$max_species, "); stopping.", call. = FALSE)
-  }
   if (isTRUE(r$hit_max_events)) warning("Reached `max_events`; no further speciation after that point.", call. = FALSE)
   n <- length(r$state_time)
   SX <- matrix(as.numeric(r$state_X), n, d)
@@ -159,5 +156,6 @@ run_julia <- function(model, state, times, events, streams, noise, method, rtol,
                                as.numeric(r$final_N), fids)
   if (length(fids) == 0) message("All species went extinct by t = ", signif(r$t_end, 4), ".")
   list(states = states, events = ev, final = final, t_end = as.numeric(r$t_end), initial = state,
-       method = method, segments = NA_integer_)
+       method = method, segments = NA_integer_,
+       stopped = if (isTRUE(r$hit_max_species)) "max_species" else NA_character_)
 }

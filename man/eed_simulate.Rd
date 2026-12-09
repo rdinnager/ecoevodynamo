@@ -53,7 +53,9 @@ the global random number stream.}
 \value{
 An object of class \code{eed_sim}: \code{states} (a long data frame of saved
 states: time, id, N and one column per trait), \code{events} (the event log),
-\code{final} (the community at the end, an \code{\link[=eed_state]{eed_state()}}), and run details.
+\code{final} (the community at the end, an \code{\link[=eed_state]{eed_state()}}), \code{stopped}
+(\code{"max_species"} if the run was cut short because richness passed
+\code{max_species}, otherwise \code{NA}), and run details.
 }
 \description{
 Integrates the ecological and evolutionary equations of \code{model} together,

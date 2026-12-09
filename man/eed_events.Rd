@@ -11,7 +11,7 @@ eed_events(
   daughter_N = 0.005,
   extinction_N = 0.001,
   max_events = 10000L,
-  max_species = 1000L
+  max_species = 200L
 )
 }
 \arguments{
@@ -28,8 +28,12 @@ one value per trait.}
 
 \item{max_events}{Upper limit on the number of events in one simulation.}
 
-\item{max_species}{Upper limit on simultaneous species; the simulation stops
-with a warning if it is reached.}
+\item{max_species}{Upper limit on simultaneous species. A safety limit: if
+richness passes it, the simulation stops early with a warning and returns
+what it has. Without it, a model in which nothing limits diversity grows
+richness exponentially until the computer runs out of memory (the RTMB
+backend's memory grows with the square of richness). Raise it only if you
+expect a community that large.}
 }
 \value{
 An object of class \code{eed_events}.

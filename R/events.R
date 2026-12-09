@@ -24,13 +24,17 @@
 #' @param daughter_N Initial abundance of a new species.
 #' @param extinction_N Abundance threshold for extinction (0 for none).
 #' @param max_events Upper limit on the number of events in one simulation.
-#' @param max_species Upper limit on simultaneous species; the simulation stops
-#'   with a warning if it is reached.
+#' @param max_species Upper limit on simultaneous species. A safety limit: if
+#'   richness passes it, the simulation stops early with a warning and returns
+#'   what it has. Without it, a model in which nothing limits diversity grows
+#'   richness exponentially until the computer runs out of memory (the RTMB
+#'   backend's memory grows with the square of richness). Raise it only if you
+#'   expect a community that large.
 #' @return An object of class `eed_events`.
 #' @export
 eed_events <- function(speciation_rate = 0, scope = c("lineage", "clade"), jump_sd = 0.1,
                        daughter_N = 0.005, extinction_N = 1e-3,
-                       max_events = 10000L, max_species = 1000L) {
+                       max_events = 10000L, max_species = 200L) {
   scope <- match.arg(scope)
   stopifnot(speciation_rate >= 0, all(jump_sd >= 0), daughter_N > 0, extinction_N >= 0,
             max_events >= 1, max_species >= 1)
@@ -63,6 +67,21 @@ draw_streams <- function(events, d) {
 ## Total speciation rate with m living species.
 spec_rate_total <- function(events, m) {
   if (events$scope == "lineage") events$speciation_rate * m else events$speciation_rate
+}
+
+## Warning when a run is stopped at max_species: richness grew without bound.
+runaway_message <- function(events, t, ev) {
+  n_spec <- sum(ev$event == "speciation"); n_ext <- sum(ev$event == "extinction")
+  paste0(
+    "Species richness passed `max_species` (", events$max_species, ") at t = ", signif(t, 4),
+    ", so the simulation was stopped early to protect memory; results up to that point are returned. ",
+    "There were ", n_spec, " speciations and ", n_ext, " extinctions. ",
+    "Richness that keeps growing usually means nothing in the model limits diversity. Consider: ",
+    "a carrying capacity in the growth function (for example K(y) that falls away from an optimum), ",
+    "competition strong enough to drive species extinct, ",
+    "a higher `extinction_N` or a lower `daughter_N` in eed_events(), ",
+    "or `scope = \"clade\"` so the total speciation rate does not grow with richness. ",
+    "If a community this large is intended, raise `max_species`.")
 }
 
 ## Event log constructor (shared format across backends).

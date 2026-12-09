@@ -61,7 +61,7 @@ run_rtmb <- function(model, state, times, events, streams, method, rtol, atol, v
   jump <- rep_len(events$jump_sd, d)
   t <- times[1]; tmax <- utils::tail(times, 1)
   next_id <- max(ids) + 1L
-  k_e <- 1L; k_s <- 1L; hit_max_events <- FALSE
+  k_e <- 1L; k_s <- 1L; hit_max_events <- FALSE; stopped <- NA_character_
   saves <- list(state_rows(t, X, N, ids))
   log <- list()
 
@@ -128,8 +128,7 @@ run_rtmb <- function(model, state, times, events, streams, method, rtol, atol, v
         if (verbose) message(sprintf("t = %.4g: speciation %d -> %d; %d species", t, ids[p], next_id, m))
         next_id <- next_id + 1L
         if (m > events$max_species) {
-          warning("Reached `max_species` (", events$max_species, ") at t = ", signif(t, 4),
-                  "; stopping.", call. = FALSE)
+          stopped <- "max_species"
           break
         }
         tape <- rtmb_rhs_tape(model, m, d, pack_state(X, N))
@@ -143,7 +142,8 @@ run_rtmb <- function(model, state, times, events, streams, method, rtol, atol, v
   rownames(ev) <- NULL
   st <- do.call(rbind, saves); rownames(st) <- NULL
   list(states = st, events = ev, final = eed_state_unchecked(X, N, ids), t_end = t,
-       initial = state, method = method, segments = n_segments)
+       initial = state, method = method, segments = n_segments,
+       stopped = stopped)
 }
 
 ## Like eed_state() but allows an empty community.

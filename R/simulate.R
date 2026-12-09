@@ -28,7 +28,9 @@
 #'
 #' @return An object of class `eed_sim`: `states` (a long data frame of saved
 #'   states: time, id, N and one column per trait), `events` (the event log),
-#'   `final` (the community at the end, an [eed_state()]), and run details.
+#'   `final` (the community at the end, an [eed_state()]), `stopped`
+#'   (`"max_species"` if the run was cut short because richness passed
+#'   `max_species`, otherwise `NA`), and run details.
 #' @export
 eed_simulate <- function(model, state, times, events = eed_events(),
                          backend = c("auto", "rtmb", "julia"), noise = NULL,
@@ -54,6 +56,9 @@ eed_simulate <- function(model, state, times, events = eed_events(),
   run <- switch(backend,
     rtmb = run_rtmb(model, state, times, events, streams, method %||% "lsoda", rtol, atol, verbose),
     julia = run_julia(model, state, times, events, streams, noise, method, rtol, atol, verbose))
+  if (identical(run$stopped, "max_species")) {
+    warning(runaway_message(events, run$t_end, run$events), call. = FALSE)
+  }
   structure(c(run, list(backend = backend, method = run$method, model = model,
                         event_rules = events, times = times,
                         elapsed = proc.time()[["elapsed"]] - t0)),
