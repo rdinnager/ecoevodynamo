@@ -110,15 +110,19 @@ julia_rhs <- function(model, X, N) {
 #'
 #' Adds noise to the eco-evolutionary equations (Julia backend only): Brownian
 #' drift of each trait with standard deviation `trait_sd` per unit time, and
-#' demographic noise on abundance, `demographic_sd * sqrt(N) dW`.
+#' noise on each abundance, `(demographic_sd * sqrt(N) + environmental_sd * N) dW`
+#' (one Wiener process per abundance). The 2019 `nichefillr` runs used
+#' `trait_sd = 2 * V` and `environmental_sd = 0.1`.
 #'
 #' @param trait_sd Trait noise; scalar or one value per trait.
-#' @param demographic_sd Demographic noise on abundances.
+#' @param demographic_sd Demographic noise, scaling with `sqrt(N)`.
+#' @param environmental_sd Environmental noise, proportional to `N`.
 #' @return An object of class `eed_noise`.
 #' @export
-eed_noise <- function(trait_sd = 0, demographic_sd = 0) {
-  stopifnot(all(trait_sd >= 0), demographic_sd >= 0)
-  structure(list(trait_sd = trait_sd, demographic_sd = demographic_sd), class = "eed_noise")
+eed_noise <- function(trait_sd = 0, demographic_sd = 0, environmental_sd = 0) {
+  stopifnot(all(trait_sd >= 0), demographic_sd >= 0, environmental_sd >= 0)
+  structure(list(trait_sd = trait_sd, demographic_sd = demographic_sd,
+                 environmental_sd = environmental_sd), class = "eed_noise")
 }
 
 run_julia <- function(model, state, times, events, streams, noise, method, rtol, atol, verbose) {
@@ -140,7 +144,9 @@ run_julia <- function(model, state, times, events, streams, noise, method, rtol,
     streams$E, streams$U, streams$Z, as.numeric(events$speciation_rate), events$scope == "lineage",
     as.numeric(rep_len(events$jump_sd, d)), as.numeric(events$daughter_N),
     as.numeric(events$extinction_N), as.numeric(events$max_species), method, rtol, atol,
-    stochastic, as.numeric(rep_len(noise$trait_sd, d)), as.numeric(noise$demographic_sd), seed)
+    stochastic, as.numeric(rep_len(noise$trait_sd, d)), as.numeric(noise$demographic_sd), seed,
+    streams$V, events$extinction == "checks", as.numeric(events$check_rate),
+    as.numeric(events$birth_extinction_N), as.numeric(noise$environmental_sd))
   if (!r$retcode %in% c("Success", "Terminated")) {
     warning("Julia solver returned ", r$retcode, "; returning what was computed.", call. = FALSE)
   }

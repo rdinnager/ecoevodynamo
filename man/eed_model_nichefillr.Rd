@@ -4,7 +4,7 @@
 \alias{eed_model_nichefillr}
 \title{The 2019 \code{nichefillr} model}
 \usage{
-eed_model_nichefillr(par, evo_rate = 0.01)
+eed_model_nichefillr(par, evo_rate = 0.01, gradient = c("correct", "2019"))
 }
 \arguments{
 \item{par}{List with \code{h0}, \code{a}, \code{hz} (peak heights, length \code{u}), \code{biz}
@@ -14,6 +14,9 @@ shapes, length \code{u}), \code{P0}, \code{sig0i} (envelope widths, length \code
 gives an infinite gradient of a species' competition with itself.}
 
 \item{evo_rate}{Rate of trait evolution (\code{V_gi} in \code{nichefillr}).}
+
+\item{gradient}{\code{"correct"} (the derivative of the model) or \code{"2019"} (the
+hand-derived gradient used in \code{nichefillr}; see the section above).}
 }
 \value{
 An \code{\link[=eed_model]{eed_model()}}.
@@ -30,3 +33,16 @@ with \eqn{\beta_1 = (\sum_i y_i^2 / 2\sigma_{0i}^2)^{P_0}} and
 \deqn{g(y) = 1 - \sum_s c_s \exp(-(\sum_i (x_{si} - y_i)^2 / 2\gamma_i^2)^{D_0}) N_s / K(y)}
 with \eqn{c_s = 1} for the mutant's own species and \eqn{C} otherwise.
 }
+\section{The 2019 gradient}{
+
+\code{gradient = "2019"} reproduces the selection gradient \code{nichefillr} actually
+used, which differs from the derivative of this model in two ways: the
+competition term lacks a factor \eqn{1/\gamma_i^2}, and the shape exponents
+are differentiated as \eqn{P (S^P)^{P-1}} instead of \eqn{P S^{P-1}}. Growth
+rates (and so the ecological dynamics) are unchanged; only the evolutionary
+rates differ. It is done by replacing each exponent and each competition
+distance with a first-order expansion about the mutant's own resident, so it
+is exact for the right-hand side and is meant only for reproducing the 2019
+runs. Implemented for \code{D0 = 1}, the 2019 setting.
+}
+

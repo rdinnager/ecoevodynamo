@@ -64,7 +64,8 @@ function rhs!(du, u, p, t)
     nothing
 end
 
-# Diagonal noise: Brownian trait drift, and demographic noise sd * sqrt(N) on N.
+# Diagonal noise: Brownian trait drift, and noise on N with coefficient
+# demog_sd * sqrt(N) + env_sd * N (demographic and environmental).
 function noise!(du, u, p, t)
     d = p.d
     m = length(u) ÷ (d + 1)
@@ -74,7 +75,7 @@ function noise!(du, u, p, t)
         for k in 1:d
             D[k, i] = p.trait_sd[k]
         end
-        D[d+1, i] = p.demog_sd * sqrt(max(U[d+1, i], zero(eltype(u))))
+        D[d+1, i] = p.demog_sd * sqrt(max(U[d+1, i], zero(eltype(u)))) + p.env_sd * U[d+1, i]
     end
     nothing
 end
@@ -102,18 +103,27 @@ mutable struct Ctx
     log_parent::Vector{Int}
     hit_max_events::Bool
     hit_max_species::Bool
+    checks::Bool          # extinction by check events instead of root finding
+    check_rate::Float64
+    birth_thr::Float64
+    V::Vector{Float64}    # event-type uniforms
+    next_spec::Bool
 end
 
 nspecies(u, d) = length(u) ÷ (d + 1)
+abund(u, d) = view(u, (d+1):(d+1):length(u))
 
 function draw_wait!(c::Ctx, m)
-    r = c.lineage ? c.rate * m : c.rate
-    (r <= 0 || m == 0) && return Inf
+    rs = c.lineage ? c.rate * m : c.rate
+    rc = c.checks ? c.check_rate : 0.0
+    tot = rs + rc
+    (tot <= 0 || m == 0) && return Inf
     if c.k_e > length(c.E)
         c.hit_max_events = true
         return Inf
     end
-    w = c.E[c.k_e] / r
+    w = c.E[c.k_e] / tot
+    c.next_spec = c.V[c.k_e] < rs / tot
     c.k_e += 1
     w
 end
@@ -121,6 +131,38 @@ end
 function schedule!(integ, c::Ctx, m)
     c.t_next = integ.t + draw_wait!(c, m)
     c.t_next < c.tmax && add_tstop!(integ, c.t_next)
+    nothing
+end
+
+# remove every species with N below `below`; returns the number left
+function cull!(integ, c::Ctx, below)
+    d = c.d
+    N = abund(integ.u, d)
+    dead = findall(<(below), N)
+    isempty(dead) && return nspecies(integ.u, d)
+    idx = sort(vcat([((r-1)*(d+1)+1):(r*(d+1)) for r in dead]...))
+    for r in dead
+        push!(c.log_t, integ.t); push!(c.log_ev, "extinction"); push!(c.log_id, c.ids[r]); push!(c.log_parent, -1)
+    end
+    deleteat!(c.ids, dead)
+    deleteat!(integ, idx)
+    SciMLBase.u_modified!(integ, true)
+    nspecies(integ.u, d)
+end
+
+# a scheduled event: speciation (after a birth cull in checks mode) or a check
+function event!(integ, c::Ctx)
+    if !c.next_spec
+        m = cull!(integ, c, c.thr)
+    else
+        m = c.checks ? cull!(integ, c, c.birth_thr) : nspecies(integ.u, c.d)
+        m > 0 && return speciate!(integ, c)
+    end
+    if m == 0
+        terminate!(integ)
+    else
+        schedule!(integ, c, m)
+    end
     nothing
 end
 
@@ -148,8 +190,6 @@ function speciate!(integ, c::Ctx)
     schedule!(integ, c, m + 1)
     nothing
 end
-
-abund(u, d) = view(u, (d+1):(d+1):length(u))
 
 function extinguish!(integ, c::Ctx)
     d = c.d
@@ -188,27 +228,29 @@ function toblock(X::AbstractMatrix, N)
 end
 
 function run(growth, par, vr, X0, N0, ids0, times, E, U, Z, rate, lineage, jump, daughter_N, thr,
-             max_species, alg_name, rtol, atol, stochastic, trait_sd, demog_sd, seed)
+             max_species, alg_name, rtol, atol, stochastic, trait_sd, demog_sd, seed,
+             V, checks, check_rate, birth_thr, env_sd)
     N0 = asvec(N0)
     X0 = reshape(asvec(X0), length(N0), :)
     d = size(X0, 2)
     times = asvec(times)
     p = (growth = growth, par = par, vr = asvec(vr), d = d,
-         trait_sd = asvec(trait_sd), demog_sd = Float64(demog_sd))
+         trait_sd = asvec(trait_sd), demog_sd = Float64(demog_sd), env_sd = Float64(env_sd))
     u0 = toblock(X0, N0)
     t0, tmax = first(times), last(times)
     c = Ctx(d, Int.(asvec(ids0)), Int(maximum(asvec(ids0))) + 1, Inf, 1, 1, asvec(E),
             asvec(U), reshape(asvec(Z), length(asvec(E)), d), Float64(rate),
             Bool(lineage), asvec(jump), Float64(daughter_N), Float64(thr), Int(max_species),
-            tmax, Float64[], String[], Int[], Int[], false, false)
+            tmax, Float64[], String[], Int[], Int[], false, false,
+            Bool(checks), Float64(check_rate), Float64(birth_thr), asvec(V), true)
     c.t_next = t0 + draw_wait!(c, length(N0))
     tstops = c.t_next < tmax ? [c.t_next] : Float64[]
 
     saved = SavedValues(Float64, Tuple{Vector{Float64},Vector{Int}})
     cbs = Any[SavingCallback((u, t, integ) -> (copy(u), copy(c.ids)), saved; saveat = times),
-              DiscreteCallback((u, t, integ) -> t == c.t_next, integ -> speciate!(integ, c);
+              DiscreteCallback((u, t, integ) -> t == c.t_next, integ -> event!(integ, c);
                                save_positions = (false, false))]
-    if thr > 0
+    if !c.checks && thr > 0
         push!(cbs, ContinuousCallback((u, t, integ) -> minimum(abund(u, d)) - c.thr,
                                       integ -> extinguish!(integ, c);
                                       save_positions = (false, false)))

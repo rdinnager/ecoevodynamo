@@ -91,20 +91,75 @@ eed_random_landscape <- function(n_peaks = 20, d = 2, extent = 3, peak_width = c
 #' \deqn{g(y) = 1 - \sum_s c_s \exp(-(\sum_i (x_{si} - y_i)^2 / 2\gamma_i^2)^{D_0}) N_s / K(y)}
 #' with \eqn{c_s = 1} for the mutant's own species and \eqn{C} otherwise.
 #'
+#' @section The 2019 gradient:
+#' `gradient = "2019"` reproduces the selection gradient `nichefillr` actually
+#' used, which differs from the derivative of this model in two ways: the
+#' competition term lacks a factor \eqn{1/\gamma_i^2}, and the shape exponents
+#' are differentiated as \eqn{P (S^P)^{P-1}} instead of \eqn{P S^{P-1}}. Growth
+#' rates (and so the ecological dynamics) are unchanged; only the evolutionary
+#' rates differ. It is done by replacing each exponent and each competition
+#' distance with a first-order expansion about the mutant's own resident, so it
+#' is exact for the right-hand side and is meant only for reproducing the 2019
+#' runs. Implemented for `D0 = 1`, the 2019 setting.
+#'
 #' @param par List with `h0`, `a`, `hz` (peak heights, length `u`), `biz`
 #'   (peak centres, `d` x `u`), `sigiz` (peak widths, `d` x `u`), `Pz` (peak
 #'   shapes, length `u`), `P0`, `sig0i` (envelope widths, length `d`),
 #'   `gamma_i` (competition widths, length `d`), `D0` and `C`. `D0` below 1
 #'   gives an infinite gradient of a species' competition with itself.
 #' @param evo_rate Rate of trait evolution (`V_gi` in `nichefillr`).
+#' @param gradient `"correct"` (the derivative of the model) or `"2019"` (the
+#'   hand-derived gradient used in `nichefillr`; see the section above).
 #' @return An [eed_model()].
 #' @export
-eed_model_nichefillr <- function(par, evo_rate = 0.01) {
+eed_model_nichefillr <- function(par, evo_rate = 0.01, gradient = c("correct", "2019")) {
+  gradient <- match.arg(gradient)
   need <- c("h0", "a", "hz", "biz", "sigiz", "Pz", "P0", "sig0i", "gamma_i", "D0", "C")
   miss <- setdiff(need, names(par))
   if (length(miss)) stop("`par` is missing: ", paste(miss, collapse = ", "), call. = FALSE)
   par <- par[need]
   par$biz <- as.matrix(par$biz); par$sigiz <- as.matrix(par$sigiz)
+  if (gradient == "2019") {
+    if (par$D0 != 1) stop("The 2019 gradient is implemented for D0 = 1 only.", call. = FALSE)
+    return(eed_model(function(y, X, N, par) {
+      m <- nrow(X)
+      d <- ncol(X)
+      n <- nrow(y)
+      ## S(y) and S at the mutant's own resident, x_r = X[row, ]
+      b1 <- 0
+      b1x <- 0
+      for (k in seq_len(d)) {
+        b1 <- b1 + y[, k]^2 / (2 * par$sig0i[k]^2)
+        b1x <- b1x + X[seq_len(n), k]^2 / (2 * par$sig0i[k]^2)
+      }
+      ## exponent S^P replaced by S_x^P + P (S_x^P)^(P - 1) (S - S_x)
+      e1 <- b1x^par$P0 + par$P0 * (b1x^par$P0)^(par$P0 - 1) * (b1 - b1x)
+      asum <- par$a
+      for (z in seq_len(length(par$hz))) {
+        b2 <- 0
+        b2x <- 0
+        for (k in seq_len(d)) {
+          b2 <- b2 + (y[, k] - par$biz[k, z])^2 / (2 * par$sigiz[k, z]^2)
+          b2x <- b2x + (X[seq_len(n), k] - par$biz[k, z])^2 / (2 * par$sigiz[k, z]^2)
+        }
+        e2 <- b2x^par$Pz[z] + par$Pz[z] * (b2x^par$Pz[z])^(par$Pz[z] - 1) * (b2 - b2x)
+        asum <- asum + par$hz[z] * exp(-e2)
+      }
+      K <- par$h0 * exp(-e1) * asum
+      comp <- 0
+      for (s in seq_len(m)) {
+        b3 <- 0
+        for (k in seq_len(d)) {
+          ## mutant displaced by gamma^2 (y - x_r): scales the competition gradient by gamma^2
+          yk <- X[seq_len(n), k] + par$gamma_i[k]^2 * (y[, k] - X[seq_len(n), k])
+          b3 <- b3 + (X[s, k] - yk)^2 / (2 * par$gamma_i[k]^2)
+        }
+        cs <- par$C + (1 - par$C) * (seq_len(n) == s)
+        comp <- comp + cs * exp(-b3) * N[s]
+      }
+      1 - comp / K
+    }, par = par, evo_rate = evo_rate, name = "nichefillr (2019) model, 2019 gradient"))
+  }
   eed_model(function(y, X, N, par) {
     m <- nrow(X)
     d <- ncol(X)
@@ -133,4 +188,59 @@ eed_model_nichefillr <- function(par, evo_rate = 0.01) {
     }
     1 - comp / K
   }, par = par, evo_rate = evo_rate, name = "nichefillr (2019) competition model")
+}
+
+#' Random landscape as in the 2019 `nichefillr` simulations
+#'
+#' A port of `nichefillr::generate_landscape2()`. Peak centres are drawn inside
+#' a ball whose volume is `niche_vol`, peak volumes are split by a Dirichlet
+#' draw, widths follow from volume and `h_to_sig_ratio`, shapes are uniform on
+#' `P_min_max`, and the overall height `h0` is rescaled (by numerical
+#' integration) so the mean carrying capacity over the ball is about `mean_h`.
+#'
+#' @param niche_vol Volume of the niche ball.
+#' @param mean_h Target mean height.
+#' @param num_peaks Number of peaks.
+#' @param h_to_sig_ratio Ratio of peak height to peak width.
+#' @param P_min_max Range of the peak shape exponents.
+#' @param dirichlet_param Dirichlet concentration for splitting volume among peaks.
+#' @param d Number of traits.
+#' @param P Shape exponent of the overall envelope (`P0`).
+#' @param a Floor added to the peaks.
+#' @param gamma,D0,C Competition parameters, added to the returned list.
+#' @return A parameter list for [eed_model_nichefillr()], with extra elements
+#'   `niche_rad` and `niche_vol`. Needs the cubature package.
+#' @export
+eed_landscape_nichefillr <- function(niche_vol = 1000, mean_h = 10, num_peaks = 100, h_to_sig_ratio = 2,
+                                     P_min_max = c(0.9, 1.1), dirichlet_param = 1.5, d = 2, P = 8,
+                                     a = 0.01, gamma = 1, D0 = 1, C = 1) {
+  if (!requireNamespace("cubature", quietly = TRUE)) {
+    stop("eed_landscape_nichefillr() needs the cubature package.", call. = FALSE)
+  }
+  norms <- matrix(stats::rnorm(num_peaks * d), ncol = d)
+  rexps <- stats::rexp(num_peaks)
+  total_rad <- (niche_vol / ((pi^(d / 2)) / (gamma((d / 2) + 1))))^(1 / d)
+  sphere_points <- 0.9 * total_rad * (norms / sqrt(rexps + rowSums(norms^2)))
+  g <- stats::rgamma(num_peaks, dirichlet_param)          # Dirichlet via gammas
+  vol_split <- g / sum(g)
+  vols <- niche_vol * mean_h * vol_split
+  sigmas <- (vols / (h_to_sig_ratio * ((2 * pi)^(d / 2))))^(1 / (d + 1))
+  hs <- sigmas * h_to_sig_ratio
+  total_sig <- (2 * total_rad) / (2 * ((2 * log(2))^(1 / (2 * P))) * sqrt(2))
+  ## Piz in nichefillr is d x u, but only its first row is used
+  Piz <- matrix(stats::runif(d * num_peaks, P_min_max[1], P_min_max[2]), nrow = d)
+  par <- list(h0 = 1, a = 0, hz = hs, biz = t(sphere_points),
+              sigiz = do.call(rbind, replicate(d, sigmas, simplify = FALSE)),
+              Pz = Piz[1, ], P0 = P, sig0i = rep(total_sig, d))
+  Kfun <- function(x) {
+    env <- par$h0 * exp(-sum(x^2 / (2 * par$sig0i^2))^par$P0)
+    env * (sum(par$hz * exp(-colSums((x - par$biz)^2 / (2 * par$sigiz^2))^par$Pz)) + par$a)
+  }
+  lim <- rep(total_rad * 1.1, d)
+  integral <- cubature::adaptIntegrate(Kfun, lowerLimit = -lim, upperLimit = lim)$integral
+  miss_h <- mean_h - integral / niche_vol
+  vol_miss <- (miss_h - a) * niche_vol
+  par$h0 <- (integral + vol_miss) / integral
+  par$a <- a
+  c(par, list(gamma_i = rep_len(gamma, d), D0 = D0, C = C, niche_rad = total_rad, niche_vol = niche_vol))
 }

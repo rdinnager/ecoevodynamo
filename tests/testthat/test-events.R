@@ -39,3 +39,15 @@ test_that("runaway richness stops the run with an explanatory warning", {
   expect_lt(s$t_end, 500)
   expect_equal(length(s$final$ids), 11)
 })
+
+test_that("check-based extinction removes species only at events", {
+  cs <- landscape_case()
+  ev <- eed_events(speciation_rate = 0.05, scope = "clade", extinction = "checks", check_rate = 0.2,
+                   extinction_N = 1e-3, birth_extinction_N = 1e-4)
+  s <- eed_simulate(cs$model, cs$state, seq(0, 80, 10), ev, backend = "rtmb", seed = 8)
+  ext <- s$events[s$events$event == "extinction", ]
+  expect_gt(nrow(ext), 0)
+  ## every extinction time is also an event time (a check or a speciation), never a root
+  expect_true(all(ext$time %in% s$events$time))
+  expect_false(any(ext$id %in% s$final$ids))
+})

@@ -10,6 +10,9 @@ eed_events(
   jump_sd = 0.1,
   daughter_N = 0.005,
   extinction_N = 0.001,
+  extinction = c("threshold", "checks"),
+  check_rate = 0.005,
+  birth_extinction_N = 1e-04,
   max_events = 10000L,
   max_species = 200L
 )
@@ -25,6 +28,13 @@ one value per trait.}
 \item{daughter_N}{Initial abundance of a new species.}
 
 \item{extinction_N}{Abundance threshold for extinction (0 for none).}
+
+\item{extinction}{\code{"threshold"} or \code{"checks"}; see Details.}
+
+\item{check_rate}{Rate of extinction checks (\code{extinction = "checks"}).}
+
+\item{birth_extinction_N}{Threshold applied at speciation events
+(\code{extinction = "checks"}).}
 
 \item{max_events}{Upper limit on the number of events in one simulation.}
 
@@ -52,10 +62,17 @@ sequence whichever backend runs it (up to the solvers' tolerances).
 chosen uniformly among living species; the daughter starts at the parent's
 traits plus normal noise with standard deviation \code{jump_sd}, at abundance
 \code{daughter_N}. The parent is unchanged.
-\item \strong{Extinction} removes a species at the moment its abundance falls to
-\code{extinction_N} (found by the solver's root finding).
+\item \strong{Extinction}, with \code{extinction = "threshold"} (the default), removes a
+species at the moment its abundance falls to \code{extinction_N} (found by the
+solver's root finding). With \code{extinction = "checks"}, as in the 2019
+\code{nichefillr} simulations, extinction is checked only at discrete events:
+check events occur at rate \code{check_rate} (for the clade) and remove every
+species below \code{extinction_N}; and each speciation event first removes every
+species below \code{birth_extinction_N}.
 }
 
 Waiting times are redrawn after every event (the process is memoryless, so
-this is exact for constant rates).
+this is exact for constant rates). When check events are on, speciation and
+checks compete: the waiting time uses their total rate and the event type is
+drawn in proportion to the two rates.
 }

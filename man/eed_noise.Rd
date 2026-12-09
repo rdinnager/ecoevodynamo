@@ -4,12 +4,14 @@
 \alias{eed_noise}
 \title{Stochastic dynamics}
 \usage{
-eed_noise(trait_sd = 0, demographic_sd = 0)
+eed_noise(trait_sd = 0, demographic_sd = 0, environmental_sd = 0)
 }
 \arguments{
 \item{trait_sd}{Trait noise; scalar or one value per trait.}
 
-\item{demographic_sd}{Demographic noise on abundances.}
+\item{demographic_sd}{Demographic noise, scaling with \code{sqrt(N)}.}
+
+\item{environmental_sd}{Environmental noise, proportional to \code{N}.}
 }
 \value{
 An object of class \code{eed_noise}.
@@ -17,5 +19,7 @@ An object of class \code{eed_noise}.
 \description{
 Adds noise to the eco-evolutionary equations (Julia backend only): Brownian
 drift of each trait with standard deviation \code{trait_sd} per unit time, and
-demographic noise on abundance, \verb{demographic_sd * sqrt(N) dW}.
+noise on each abundance, \verb{(demographic_sd * sqrt(N) + environmental_sd * N) dW}
+(one Wiener process per abundance). The 2019 \code{nichefillr} runs used
+\code{trait_sd = 2 * V} and \code{environmental_sd = 0.1}.
 }

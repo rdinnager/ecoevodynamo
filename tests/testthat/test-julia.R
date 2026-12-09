@@ -61,3 +61,23 @@ test_that("the nichefillr model agrees across backends (self-competition indicat
   st <- eed_state(matrix(rnorm(m * d, 0, 0.5), m, d), runif(m, 0.05, 0.5))
   expect_equal(eed_rhs(mod, st, "julia")$dX, eed_rhs(mod, st, "rtmb")$dX, tolerance = 1e-10)
 })
+
+test_that("check-based extinction agrees across backends", {
+  julia_ready()
+  cs <- landscape_case()
+  ev <- eed_events(speciation_rate = 0.05, scope = "clade", extinction = "checks", check_rate = 0.2)
+  j <- eed_simulate(cs$model, cs$state, seq(0, 80, 10), ev, backend = "julia", seed = 8, rtol = 1e-9, atol = 1e-11)
+  r <- eed_simulate(cs$model, cs$state, seq(0, 80, 10), ev, backend = "rtmb", seed = 8, rtol = 1e-9, atol = 1e-11)
+  expect_equal(j$events$event, r$events$event)
+  expect_equal(j$events$id, r$events$id)
+  expect_equal(j$events$time, r$events$time, tolerance = 1e-8)
+})
+
+test_that("environmental noise runs with check-based extinction", {
+  julia_ready()
+  cs <- landscape_case()
+  ev <- eed_events(speciation_rate = 0.05, scope = "clade", extinction = "checks", check_rate = 0.2)
+  s <- eed_simulate(cs$model, cs$state, seq(0, 40, 10), ev, backend = "julia",
+                    noise = eed_noise(trait_sd = 0.02, environmental_sd = 0.1), seed = 9)
+  expect_equal(s$t_end, 40)
+})

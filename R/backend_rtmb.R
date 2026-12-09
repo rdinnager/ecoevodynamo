@@ -57,21 +57,37 @@ eed_rhs <- function(model, state, backend = c("rtmb", "julia", "reference")) {
 run_rtmb <- function(model, state, times, events, streams, method, rtol, atol, verbose) {
   X <- state$X; N <- state$N; ids <- state$ids
   d <- ncol(X); m <- nrow(X)
+  checks <- events$extinction == "checks"
   thr <- events$extinction_N
   jump <- rep_len(events$jump_sd, d)
   t <- times[1]; tmax <- utils::tail(times, 1)
   next_id <- max(ids) + 1L
   k_e <- 1L; k_s <- 1L; hit_max_events <- FALSE; stopped <- NA_character_
+  next_spec <- TRUE
   saves <- list(state_rows(t, X, N, ids))
   log <- list()
 
+  ## waiting time to the next event; also decides its type
   wait <- function(m) {
-    rate <- spec_rate_total(events, m)
-    if (rate <= 0 || m == 0) return(Inf)
+    r <- event_rates(events, m)
+    tot <- sum(r)
+    if (tot <= 0 || m == 0) return(Inf)
     if (k_e > events$max_events) { hit_max_events <<- TRUE; return(Inf) }
-    w <- streams$E[k_e] / rate
+    w <- streams$E[k_e] / tot
+    next_spec <<- streams$V[k_e] < r[["speciation"]] / tot
     k_e <<- k_e + 1L
     w
+  }
+  ## remove every species with N below `below`
+  cull <- function(below) {
+    dead <- which(N < below)
+    if (length(dead)) {
+      gone <- ids[dead]
+      log[[length(log) + 1L]] <<- data.frame(time = t, event = "extinction", id = gone,
+                                             parent = NA_integer_)
+      X <<- X[-dead, , drop = FALSE]; N <<- N[-dead]; ids <<- ids[-dead]; m <<- length(ids)
+      if (verbose) message(sprintf("t = %.4g: extinction of %s; %d species", t, paste(gone, collapse = ","), m))
+    }
   }
   t_next <- t + wait(m)
   tape <- rtmb_rhs_tape(model, m, d, pack_state(X, N))
@@ -82,7 +98,7 @@ run_rtmb <- function(model, state, times, events, streams, method, rtol, atol, v
     inner <- times[times > t & times < target]
     out_t <- c(t, inner, target)
     fn <- function(tt, y, p) list(tape(y))
-    rootf <- if (thr > 0) function(tt, y, p) y[m * d + seq_len(m)] - thr else NULL
+    rootf <- if (!checks && thr > 0) function(tt, y, p) y[m * d + seq_len(m)] - thr else NULL
     sol <- deSolve::ode(pack_state(X, N), out_t, fn, NULL, method = method,
                         rtol = rtol, atol = atol, rootfunc = rootf)
     if (attr(sol, "istate")[1] < 0) {
@@ -104,20 +120,25 @@ run_rtmb <- function(model, state, times, events, streams, method, rtol, atol, v
     }
     s <- unpack_state(sol[nr, -1], d); X <- s$X; N <- s$N
     if (!is.null(troot)) {
+      ## extinction at the threshold, found by root finding
       t <- unname(troot)
       dead <- which(N <= thr * (1 + 1e-6))
       if (length(dead) == 0) dead <- which.min(N)
       log[[length(log) + 1L]] <- data.frame(time = t, event = "extinction", id = ids[dead],
                                             parent = NA_integer_)
       X <- X[-dead, , drop = FALSE]; N <- N[-dead]; ids <- ids[-dead]; m <- length(ids)
-      if (verbose) message(sprintf("t = %.4g: extinction of %s; %d species", t, paste(log[[length(log)]]$id, collapse = ","), m))
+      if (verbose) message(sprintf("t = %.4g: extinction; %d species", t, m))
       if (m > 0) {
         tape <- rtmb_rhs_tape(model, m, d, pack_state(X, N))
         t_next <- t + wait(m)
       }
-    } else {
-      t <- target
-      if (t >= t_next && t < tmax) {
+      next
+    }
+    t <- target
+    if (t < t_next || t >= tmax) next
+    if (next_spec) {
+      if (checks) cull(events$birth_extinction_N)
+      if (m > 0) {
         p <- min(m, max(1L, ceiling(streams$U[k_s] * m)))
         child <- X[p, ] + jump * streams$Z[k_s, ]
         k_s <- k_s + 1L
@@ -131,12 +152,16 @@ run_rtmb <- function(model, state, times, events, streams, method, rtol, atol, v
           stopped <- "max_species"
           break
         }
-        tape <- rtmb_rhs_tape(model, m, d, pack_state(X, N))
-        t_next <- t + wait(m)
       }
+    } else {
+      cull(thr)
+    }
+    if (m > 0) {
+      tape <- rtmb_rhs_tape(model, m, d, pack_state(X, N))
+      t_next <- t + wait(m)
     }
   }
-  if (hit_max_events) warning("Reached `max_events`; no further speciation after that point.", call. = FALSE)
+  if (hit_max_events) warning("Reached `max_events`; no further events after that point.", call. = FALSE)
   if (m == 0) message("All species went extinct by t = ", signif(t, 4), ".")
   ev <- if (length(log)) do.call(rbind, log) else empty_event_log()
   rownames(ev) <- NULL
