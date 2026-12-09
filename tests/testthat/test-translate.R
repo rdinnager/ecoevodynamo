@@ -18,3 +18,8 @@ test_that("reserved Julia names and dotted names are renamed", {
   expect_match(src, "end_ = 1", fixed = TRUE)
   expect_match(src, "my_var = 2", fixed = TRUE)
 })
+
+test_that("comparisons translate to broadcast comparisons", {
+  src <- eed_translate_julia(function(y, X, N, par) { w <- (seq_len(nrow(y)) == 2); w * y[, 1] })
+  expect_match(src, "((1:(size(y, 1))) .== 2)", fixed = TRUE)
+})

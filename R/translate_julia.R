@@ -155,6 +155,10 @@ jl_expr <- function(e) {
     }
     return(paste0("(", jl_expr(a[[1]]), " .", head, " ", jl_expr(a[[2]]), ")"))
   }
+  if (head %in% c("==", "!=", "<", ">", "<=", ">=")) {
+    ## elementwise comparison; Julia Bools act as 0/1 in arithmetic, as in R
+    return(paste0("(", jl_expr(a[[1]]), " .", head, " ", jl_expr(a[[2]]), ")"))
+  }
   if (head %in% names(jl_math1)) {
     if (length(a) != 1) jl_unsupported(paste0(head, "() with more than one argument"), e)
     return(paste0(jl_math1[[head]], ".(", jl_expr(a[[1]]), ")"))

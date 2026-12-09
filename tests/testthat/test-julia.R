@@ -49,3 +49,15 @@ test_that("the Julia backend stops runaway richness the same way", {
   expect_identical(j$stopped, "max_species")
   expect_equal(j$t_end, r$t_end, tolerance = 1e-6)
 })
+
+test_that("the nichefillr model agrees across backends (self-competition indicator)", {
+  julia_ready()
+  set.seed(4)
+  d <- 2; u <- 60; m <- 5
+  par <- list(h0 = 1, a = 0.01, hz = runif(u, 1, 3), biz = matrix(rnorm(d * u), d, u),
+              sigiz = matrix(1.5, d, u), Pz = runif(u, 0.75, 1.5), P0 = 8, sig0i = rep(4, d),
+              gamma_i = rep(0.7, d), D0 = 1, C = 0.5)
+  mod <- eed_model_nichefillr(par)
+  st <- eed_state(matrix(rnorm(m * d, 0, 0.5), m, d), runif(m, 0.05, 0.5))
+  expect_equal(eed_rhs(mod, st, "julia")$dX, eed_rhs(mod, st, "rtmb")$dX, tolerance = 1e-10)
+})

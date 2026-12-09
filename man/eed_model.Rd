@@ -40,11 +40,14 @@ derivative.
 
 It must return a vector with one growth rate per row of \code{y}, and row \code{i} of
 the result may depend only on row \code{i} of \code{y} (each mutant is evaluated
-against the same resident community).
+against the same resident community). Row \code{i} of \code{y} is a mutant of
+resident species \code{i}, so a model may treat a species' competition with
+itself differently, using an indicator such as \code{(seq_len(nrow(y)) == s)}.
 
 The body is restricted to a subset of R that every backend supports:
 assignment with \verb{<-}; arithmetic (\verb{+ - * / ^}); \code{exp}, \code{log}, \code{sqrt}, \code{abs};
-\code{sum}; \code{nrow}, \code{ncol}, \code{length}; \code{for} loops over \code{seq_len()} or \code{a:b};
+\code{sum}; \code{nrow}, \code{ncol}, \code{length}; comparisons (\code{==}, \code{<}, ...), which act as
+0/1 in arithmetic; \code{for} loops over \code{seq_len()} or \code{a:b};
 indexing such as \code{X[s, k]}, \code{y[, k]} and \code{N[s]}; and parameters read with
 \code{par$name}. Arithmetic is elementwise with scalars recycled, as in R.
 Avoid \code{if} on values that depend on \code{y}, \code{X} or \code{N}.

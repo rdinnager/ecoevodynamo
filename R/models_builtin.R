@@ -78,3 +78,59 @@ eed_random_landscape <- function(n_peaks = 20, d = 2, extent = 3, peak_width = c
        P = stats::runif(n_peaks, peak_shape[1], peak_shape[2]),
        gamma = rep_len(gamma, d), D0 = D0)
 }
+
+#' The 2019 `nichefillr` model
+#'
+#' An exact port of the competition model in the `nichefillr` simulations
+#' (branch `sde`, `compile_sim_ellip()`), whose selection gradient was derived
+#' by hand. With mutant traits \eqn{y}:
+#'
+#' \deqn{K(y) = h_0 \exp(-\beta_1(y)) (a + \sum_z h_z \exp(-\beta_{2z}(y)))}
+#' with \eqn{\beta_1 = (\sum_i y_i^2 / 2\sigma_{0i}^2)^{P_0}} and
+#' \eqn{\beta_{2z} = (\sum_i (y_i - b_{iz})^2 / 2\sigma_{iz}^2)^{P_z}};
+#' \deqn{g(y) = 1 - \sum_s c_s \exp(-(\sum_i (x_{si} - y_i)^2 / 2\gamma_i^2)^{D_0}) N_s / K(y)}
+#' with \eqn{c_s = 1} for the mutant's own species and \eqn{C} otherwise.
+#'
+#' @param par List with `h0`, `a`, `hz` (peak heights, length `u`), `biz`
+#'   (peak centres, `d` x `u`), `sigiz` (peak widths, `d` x `u`), `Pz` (peak
+#'   shapes, length `u`), `P0`, `sig0i` (envelope widths, length `d`),
+#'   `gamma_i` (competition widths, length `d`), `D0` and `C`. `D0` below 1
+#'   gives an infinite gradient of a species' competition with itself.
+#' @param evo_rate Rate of trait evolution (`V_gi` in `nichefillr`).
+#' @return An [eed_model()].
+#' @export
+eed_model_nichefillr <- function(par, evo_rate = 0.01) {
+  need <- c("h0", "a", "hz", "biz", "sigiz", "Pz", "P0", "sig0i", "gamma_i", "D0", "C")
+  miss <- setdiff(need, names(par))
+  if (length(miss)) stop("`par` is missing: ", paste(miss, collapse = ", "), call. = FALSE)
+  par <- par[need]
+  par$biz <- as.matrix(par$biz); par$sigiz <- as.matrix(par$sigiz)
+  eed_model(function(y, X, N, par) {
+    m <- nrow(X)
+    d <- ncol(X)
+    n <- nrow(y)
+    b1 <- 0
+    for (k in seq_len(d)) {
+      b1 <- b1 + y[, k]^2 / (2 * par$sig0i[k]^2)
+    }
+    asum <- par$a
+    for (z in seq_len(length(par$hz))) {
+      b2 <- 0
+      for (k in seq_len(d)) {
+        b2 <- b2 + (y[, k] - par$biz[k, z])^2 / (2 * par$sigiz[k, z]^2)
+      }
+      asum <- asum + par$hz[z] * exp(-b2^par$Pz[z])
+    }
+    K <- par$h0 * exp(-b1^par$P0) * asum
+    comp <- 0
+    for (s in seq_len(m)) {
+      b3 <- 0
+      for (k in seq_len(d)) {
+        b3 <- b3 + (X[s, k] - y[, k])^2 / (2 * par$gamma_i[k]^2)
+      }
+      cs <- par$C + (1 - par$C) * (seq_len(n) == s)
+      comp <- comp + cs * exp(-b3^par$D0) * N[s]
+    }
+    1 - comp / K
+  }, par = par, evo_rate = evo_rate, name = "nichefillr (2019) competition model")
+}

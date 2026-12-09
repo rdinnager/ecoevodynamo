@@ -60,7 +60,8 @@ julia_init <- function() {
   JuliaConnectoR::juliaEval(sprintf('import Pkg; Pkg.activate("%s"; io = devnull)', jl_path(julia_project_dir())))
   JuliaConnectoR::juliaEval(sprintf('include("%s"); nothing', jl_path(src)))
   .jl$ready <- TRUE
-  .jl$models <- new.env(parent = emptyenv())
+  .jl$keys <- character(0)
+  .jl$names <- list()
   .jl$n <- 0L
   invisible(TRUE)
 }
@@ -80,8 +81,8 @@ jl_literal <- function(v) {
 julia_define <- function(model) {
   julia_init()
   key <- paste(c(deparse(model$growth), deparse(model$par, control = "digits17")), collapse = "\n")
-  hit <- .jl$models[[key]]
-  if (!is.null(hit)) return(hit)
+  hit <- match(key, .jl$keys)
+  if (!is.na(hit)) return(.jl$names[[hit]])
   .jl$n <- .jl$n + 1L
   gname <- sprintf("eed_growth_%d", .jl$n)
   pname <- sprintf("eed_par_%d", .jl$n)
@@ -92,7 +93,8 @@ julia_define <- function(model) {
   src <- paste0("const ", pname, " = ", par_src, "\n", eed_translate_julia(model, gname), "\nnothing")
   JuliaConnectoR::juliaEval(src)
   out <- c(growth = gname, par = pname)
-  assign(key, out, envir = .jl$models)
+  .jl$keys <- c(.jl$keys, key)
+  .jl$names <- c(.jl$names, list(out))
   out
 }
 

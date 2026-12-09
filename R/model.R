@@ -16,11 +16,14 @@
 #'
 #' It must return a vector with one growth rate per row of `y`, and row `i` of
 #' the result may depend only on row `i` of `y` (each mutant is evaluated
-#' against the same resident community).
+#' against the same resident community). Row `i` of `y` is a mutant of
+#' resident species `i`, so a model may treat a species' competition with
+#' itself differently, using an indicator such as `(seq_len(nrow(y)) == s)`.
 #'
 #' The body is restricted to a subset of R that every backend supports:
 #' assignment with `<-`; arithmetic (`+ - * / ^`); `exp`, `log`, `sqrt`, `abs`;
-#' `sum`; `nrow`, `ncol`, `length`; `for` loops over `seq_len()` or `a:b`;
+#' `sum`; `nrow`, `ncol`, `length`; comparisons (`==`, `<`, ...), which act as
+#' 0/1 in arithmetic; `for` loops over `seq_len()` or `a:b`;
 #' indexing such as `X[s, k]`, `y[, k]` and `N[s]`; and parameters read with
 #' `par$name`. Arithmetic is elementwise with scalars recycled, as in R.
 #' Avoid `if` on values that depend on `y`, `X` or `N`.
