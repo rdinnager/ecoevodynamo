@@ -12,8 +12,8 @@ eed_simulate(
   backend = c("auto", "rtmb", "julia"),
   noise = NULL,
   method = NULL,
-  rtol = 1e-06,
-  atol = 1e-08,
+  rtol = NULL,
+  atol = NULL,
   seed = NULL,
   verbose = FALSE
 )
@@ -40,7 +40,9 @@ only).}
 \code{"lsoda"}). Julia backend: \code{"Tsit5"} (default), \code{"Rodas5P"}, \code{"KenCarp4"};
 with noise \code{"SOSRI"} (default), \code{"SKenCarp"}, \code{"LambaEM"}.}
 
-\item{rtol, atol}{Solver tolerances.}
+\item{rtol, atol}{Solver tolerances. Defaults are \code{1e-6} and \code{1e-8} for
+deterministic runs and \code{1e-2} for both with \code{noise} (tight tolerances make
+adaptive SDE solvers take tiny steps).}
 
 \item{seed}{Optional seed. All event randomness is drawn in R before the run,
 so a seed fixes the event sequence for every backend. Setting it changes

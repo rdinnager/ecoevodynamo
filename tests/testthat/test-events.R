@@ -1,0 +1,30 @@
+test_that("eed_events validates", {
+  expect_error(eed_events(daughter_N = 1e-3, extinction_N = 1e-2), "below")
+  expect_equal(eed_events(scope = "clade")$scope, "clade")
+})
+
+test_that("a seed fixes the event sequence", {
+  cs <- landscape_case()
+  ev <- eed_events(speciation_rate = 0.05, jump_sd = 0.1)
+  a <- eed_simulate(cs$model, cs$state, seq(0, 60, 10), ev, backend = "rtmb", seed = 3)
+  b <- eed_simulate(cs$model, cs$state, seq(0, 60, 10), ev, backend = "rtmb", seed = 3)
+  expect_identical(a$events, b$events)
+  expect_gt(sum(a$events$event == "speciation"), 0)
+})
+
+test_that("without events, richness is constant and the run reaches the end", {
+  cs <- landscape_case()
+  s <- eed_simulate(cs$model, cs$state, seq(0, 20, 5), eed_events(extinction_N = 0), backend = "rtmb")
+  expect_equal(nrow(s$events), 0)
+  expect_equal(eed_richness(s)$richness, rep(6L, 5))
+  expect_equal(s$t_end, 20)
+})
+
+test_that("extinction removes species at the threshold", {
+  cs <- landscape_case()
+  s <- eed_simulate(cs$model, cs$state, seq(0, 50, 5), eed_events(extinction_N = 1e-3), backend = "rtmb")
+  ext <- s$events[s$events$event == "extinction", ]
+  expect_gt(nrow(ext), 0)
+  expect_false(any(ext$id %in% s$final$ids))
+  expect_true(all(s$final$N > 1e-3))
+})

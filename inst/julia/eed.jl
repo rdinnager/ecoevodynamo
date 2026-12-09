@@ -1,0 +1,259 @@
+# Julia backend for ecoevodynamo. Loaded by R (JuliaConnectoR) into Main.
+# The growth function and its parameters are generated in R (eed_translate_julia)
+# and defined in Main; R then calls EED.run_named / EED.rhs_named with their names.
+#
+# State layout: one block per species, [x_1, ..., x_d, N], so speciation is a
+# resize! that appends a block and extinction a deleteat! of whole blocks; the
+# species order matches the R backend (removals keep order, births append).
+
+module EED
+
+using OrdinaryDiffEq, OrdinaryDiffEqTsit5, OrdinaryDiffEqRosenbrock, OrdinaryDiffEqSDIRK
+using StochasticDiffEq, DiffEqCallbacks, ForwardDiff, Random
+
+const SciMLBase = OrdinaryDiffEq.SciMLBase
+
+struct EEDTag end
+
+# JuliaConnectoR passes length-1 R vectors as scalars.
+asvec(x::Number) = [Float64(x)]
+asvec(x::AbstractArray) = Vector{Float64}(vec(x))
+
+# Growth (g0) and selection gradient (G[i, k] = dg_i/dy_ik at y = x_i), in one
+# call: each row of Y carries d dual partials, one per trait. Valid because
+# growth is row-separable in y. Nested inside a stiff solver's own ForwardDiff
+# Jacobian, X is already dual; the EEDTag-based tag keeps the two apart.
+function selection(growth, X::AbstractMatrix{T}, N, par) where {T}
+    m, d = size(X)
+    TG = typeof(ForwardDiff.Tag(EEDTag(), T))
+    Y = Matrix{ForwardDiff.Dual{TG,T,d}}(undef, m, d)
+    for k in 1:d, i in 1:m
+        Y[i, k] = ForwardDiff.Dual{TG,T,d}(X[i, k], ForwardDiff.Partials{d,T}(ntuple(j -> j == k ? one(T) : zero(T), d)))
+    end
+    g = growth(Y, X, N, par)
+    G = zeros(T, m, d)
+    g0 = Vector{T}(undef, m)
+    for i in 1:m
+        gi = g isa AbstractArray ? g[i] : g
+        if gi isa ForwardDiff.Dual{TG}
+            g0[i] = ForwardDiff.value(gi)
+            for k in 1:d
+                G[i, k] = ForwardDiff.partials(gi, k)
+            end
+        else
+            g0[i] = gi
+        end
+    end
+    G, g0
+end
+
+function rhs!(du, u, p, t)
+    d = p.d
+    m = length(u) ÷ (d + 1)
+    U = reshape(u, d + 1, m)
+    X = permutedims(U[1:d, :])
+    N = U[d+1, :]
+    G, g0 = selection(p.growth, X, N, p.par)
+    D = reshape(du, d + 1, m)
+    @inbounds for i in 1:m
+        for k in 1:d
+            D[k, i] = p.vr[k] * N[i] * G[i, k]
+        end
+        D[d+1, i] = N[i] * g0[i]
+    end
+    nothing
+end
+
+# Diagonal noise: Brownian trait drift, and demographic noise sd * sqrt(N) on N.
+function noise!(du, u, p, t)
+    d = p.d
+    m = length(u) ÷ (d + 1)
+    U = reshape(u, d + 1, m)
+    D = reshape(du, d + 1, m)
+    @inbounds for i in 1:m
+        for k in 1:d
+            D[k, i] = p.trait_sd[k]
+        end
+        D[d+1, i] = p.demog_sd * sqrt(max(U[d+1, i], zero(eltype(u))))
+    end
+    nothing
+end
+
+mutable struct Ctx
+    d::Int
+    ids::Vector{Int}
+    next_id::Int
+    t_next::Float64
+    k_e::Int
+    k_s::Int
+    E::Vector{Float64}
+    U::Vector{Float64}
+    Z::Matrix{Float64}
+    rate::Float64
+    lineage::Bool
+    jump::Vector{Float64}
+    daughter_N::Float64
+    thr::Float64
+    max_species::Int
+    tmax::Float64
+    log_t::Vector{Float64}
+    log_ev::Vector{String}
+    log_id::Vector{Int}
+    log_parent::Vector{Int}
+    hit_max_events::Bool
+    hit_max_species::Bool
+end
+
+nspecies(u, d) = length(u) ÷ (d + 1)
+
+function draw_wait!(c::Ctx, m)
+    r = c.lineage ? c.rate * m : c.rate
+    (r <= 0 || m == 0) && return Inf
+    if c.k_e > length(c.E)
+        c.hit_max_events = true
+        return Inf
+    end
+    w = c.E[c.k_e] / r
+    c.k_e += 1
+    w
+end
+
+function schedule!(integ, c::Ctx, m)
+    c.t_next = integ.t + draw_wait!(c, m)
+    c.t_next < c.tmax && add_tstop!(integ, c.t_next)
+    nothing
+end
+
+function speciate!(integ, c::Ctx)
+    d = c.d
+    u = integ.u
+    m = nspecies(u, d)
+    p = min(m, max(1, ceil(Int, c.U[c.k_s] * m)))
+    o = (p - 1) * (d + 1)
+    child = [u[o+k] + c.jump[k] * c.Z[c.k_s, k] for k in 1:d]
+    c.k_s += 1
+    resize!(integ, length(u) + d + 1)
+    integ.u[end-d:end-1] .= child
+    integ.u[end] = c.daughter_N
+    newid = c.next_id
+    c.next_id += 1
+    push!(c.ids, newid)
+    push!(c.log_t, integ.t); push!(c.log_ev, "speciation"); push!(c.log_id, newid); push!(c.log_parent, c.ids[p])
+    SciMLBase.u_modified!(integ, true)
+    if m + 1 > c.max_species
+        c.hit_max_species = true
+        terminate!(integ)
+        return nothing
+    end
+    schedule!(integ, c, m + 1)
+    nothing
+end
+
+abund(u, d) = view(u, (d+1):(d+1):length(u))
+
+function extinguish!(integ, c::Ctx)
+    d = c.d
+    N = abund(integ.u, d)
+    dead = findall(<=(c.thr * (1 + 1e-6)), N)
+    isempty(dead) && (dead = [argmin(N)])
+    idx = sort(vcat([((r-1)*(d+1)+1):(r*(d+1)) for r in dead]...))
+    for r in dead
+        push!(c.log_t, integ.t); push!(c.log_ev, "extinction"); push!(c.log_id, c.ids[r]); push!(c.log_parent, -1)
+    end
+    deleteat!(c.ids, dead)
+    deleteat!(integ, idx)
+    SciMLBase.u_modified!(integ, true)
+    m = nspecies(integ.u, d)
+    if m == 0
+        terminate!(integ)
+    else
+        schedule!(integ, c, m)
+    end
+    nothing
+end
+
+const ALGS = Dict(
+    "Tsit5" => () -> Tsit5(), "Rodas5P" => () -> Rodas5P(), "KenCarp4" => () -> KenCarp4(),
+    "SOSRI" => () -> SOSRI(), "SKenCarp" => () -> SKenCarp(), "LambaEM" => () -> LambaEM())
+
+function toblock(X::AbstractMatrix, N)
+    m, d = size(X)
+    u = Vector{Float64}(undef, m * (d + 1))
+    for i in 1:m
+        o = (i - 1) * (d + 1)
+        u[o+1:o+d] .= X[i, :]
+        u[o+d+1] = N[i]
+    end
+    u
+end
+
+function run(growth, par, vr, X0, N0, ids0, times, E, U, Z, rate, lineage, jump, daughter_N, thr,
+             max_species, alg_name, rtol, atol, stochastic, trait_sd, demog_sd, seed)
+    N0 = asvec(N0)
+    X0 = reshape(asvec(X0), length(N0), :)
+    d = size(X0, 2)
+    times = asvec(times)
+    p = (growth = growth, par = par, vr = asvec(vr), d = d,
+         trait_sd = asvec(trait_sd), demog_sd = Float64(demog_sd))
+    u0 = toblock(X0, N0)
+    t0, tmax = first(times), last(times)
+    c = Ctx(d, Int.(asvec(ids0)), Int(maximum(asvec(ids0))) + 1, Inf, 1, 1, asvec(E),
+            asvec(U), reshape(asvec(Z), length(asvec(E)), d), Float64(rate),
+            Bool(lineage), asvec(jump), Float64(daughter_N), Float64(thr), Int(max_species),
+            tmax, Float64[], String[], Int[], Int[], false, false)
+    c.t_next = t0 + draw_wait!(c, length(N0))
+    tstops = c.t_next < tmax ? [c.t_next] : Float64[]
+
+    saved = SavedValues(Float64, Tuple{Vector{Float64},Vector{Int}})
+    cbs = Any[SavingCallback((u, t, integ) -> (copy(u), copy(c.ids)), saved; saveat = times),
+              DiscreteCallback((u, t, integ) -> t == c.t_next, integ -> speciate!(integ, c);
+                               save_positions = (false, false))]
+    if thr > 0
+        push!(cbs, ContinuousCallback((u, t, integ) -> minimum(abund(u, d)) - c.thr,
+                                      integ -> extinguish!(integ, c);
+                                      save_positions = (false, false)))
+    end
+    alg = ALGS[alg_name]()
+    Random.seed!(Int(seed))
+    prob = stochastic ? SDEProblem(rhs!, noise!, u0, (t0, tmax), p) : ODEProblem(rhs!, u0, (t0, tmax), p)
+    sol = solve(prob, alg; reltol = rtol, abstol = atol, callback = CallbackSet(cbs...), tstops = tstops,
+                save_everystep = false, save_start = false, save_end = true)
+
+    # long table of saved states
+    st, sid, sN = Float64[], Int[], Float64[]
+    sX = Vector{Float64}[]
+    for (t, (u, ids)) in zip(saved.t, saved.saveval)
+        m = length(ids)
+        for i in 1:m
+            o = (i - 1) * (d + 1)
+            push!(st, t); push!(sid, ids[i]); push!(sN, u[o+d+1]); push!(sX, u[o+1:o+d])
+        end
+    end
+    SX = isempty(sX) ? zeros(0, d) : permutedims(reduce(hcat, sX))
+    uf = sol.u[end]
+    mf = length(c.ids)
+    Xf = mf == 0 ? zeros(0, d) : permutedims(reshape(uf, d + 1, mf)[1:d, :])
+    Nf = mf == 0 ? Float64[] : reshape(uf, d + 1, mf)[d+1, :]
+    (state_time = st, state_id = sid, state_N = sN, state_X = SX,
+     log_time = c.log_t, log_event = c.log_ev, log_id = c.log_id, log_parent = c.log_parent,
+     final_X = Xf, final_N = Nf, final_ids = c.ids, t_end = sol.t[end], retcode = string(sol.retcode),
+     hit_max_events = c.hit_max_events, hit_max_species = c.hit_max_species)
+end
+
+run_named(gname, pname, args...) =
+    run(getfield(Main, Symbol(gname)), getfield(Main, Symbol(pname)), args...)
+
+function rhs_named(gname, pname, vr, X, N)
+    N = asvec(N)
+    X = reshape(asvec(X), length(N), :)
+    d = size(X, 2)
+    p = (growth = getfield(Main, Symbol(gname)), par = getfield(Main, Symbol(pname)),
+         vr = asvec(vr), d = d)
+    u = toblock(X, N)
+    du = similar(u)
+    rhs!(du, u, p, 0.0)
+    D = reshape(du, d + 1, length(N))
+    (dX = permutedims(D[1:d, :]), dN = D[d+1, :])
+end
+
+end # module

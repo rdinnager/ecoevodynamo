@@ -18,7 +18,9 @@
 #' @param method Solver name. RTMB backend: a deSolve method (default
 #'   `"lsoda"`). Julia backend: `"Tsit5"` (default), `"Rodas5P"`, `"KenCarp4"`;
 #'   with noise `"SOSRI"` (default), `"SKenCarp"`, `"LambaEM"`.
-#' @param rtol,atol Solver tolerances.
+#' @param rtol,atol Solver tolerances. Defaults are `1e-6` and `1e-8` for
+#'   deterministic runs and `1e-2` for both with `noise` (tight tolerances make
+#'   adaptive SDE solvers take tiny steps).
 #' @param seed Optional seed. All event randomness is drawn in R before the run,
 #'   so a seed fixes the event sequence for every backend. Setting it changes
 #'   the global random number stream.
@@ -30,7 +32,7 @@
 #' @export
 eed_simulate <- function(model, state, times, events = eed_events(),
                          backend = c("auto", "rtmb", "julia"), noise = NULL,
-                         method = NULL, rtol = 1e-6, atol = 1e-8, seed = NULL,
+                         method = NULL, rtol = NULL, atol = NULL, seed = NULL,
                          verbose = FALSE) {
   stopifnot(inherits(model, "eed_model"), inherits(state, "eed_state"),
             inherits(events, "eed_events"))
@@ -42,6 +44,8 @@ eed_simulate <- function(model, state, times, events = eed_events(),
     stop("Stochastic dynamics (`noise`) need the Julia backend.", call. = FALSE)
   }
   check_model(model, state)
+  if (is.null(rtol)) rtol <- if (is.null(noise)) 1e-6 else 1e-2
+  if (is.null(atol)) atol <- if (is.null(noise)) 1e-8 else 1e-2
   d <- ncol(state$X)
   if (!length(events$jump_sd) %in% c(1, d)) stop("`jump_sd` must have length 1 or ", d, ".", call. = FALSE)
   if (!is.null(seed)) set.seed(seed)
