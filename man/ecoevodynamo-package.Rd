@@ -4,11 +4,18 @@
 \name{ecoevodynamo-package}
 \alias{ecoevodynamo}
 \alias{ecoevodynamo-package}
-\title{ecoevodynamo: Ecoevolutionary Dynamics Simulation Using Automatic Differentiation}
+\title{ecoevodynamo: eco-evolutionary dynamics from ecological equations}
 \description{
-The goal of {ecoevodynamo} is to make it easy to generate ecoevolutionary 
-    dynamics simulations when you only have equations for the ecological dynamics, by
-    using automatic differentiation based on the {torch} package.
+Write the ecological model (the per-capita growth rate of a rare mutant in a
+resident community) and ecoevodynamo derives the selection gradient by
+automatic differentiation, integrates ecological and evolutionary change
+together, and adds speciation and extinction.
+}
+\details{
+Two backends share one interface: \code{"rtmb"} (R only, via RTMB and deSolve)
+and \code{"julia"} (Julia's DifferentialEquations via JuliaConnectoR; faster,
+with stochastic and stiff solvers). Both must give the same answers, and the
+package tests check that they do.
 }
 \seealso{
 Useful links:

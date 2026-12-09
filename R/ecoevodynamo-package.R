@@ -1,11 +1,14 @@
+#' ecoevodynamo: eco-evolutionary dynamics from ecological equations
+#'
+#' Write the ecological model (the per-capita growth rate of a rare mutant in a
+#' resident community) and ecoevodynamo derives the selection gradient by
+#' automatic differentiation, integrates ecological and evolutionary change
+#' together, and adds speciation and extinction.
+#'
+#' Two backends share one interface: `"rtmb"` (R only, via RTMB and deSolve)
+#' and `"julia"` (Julia's DifferentialEquations via JuliaConnectoR; faster,
+#' with stochastic and stiff solvers). Both must give the same answers, and the
+#' package tests check that they do.
+#'
 #' @keywords internal
 "_PACKAGE"
-
-# The following block is used by usethis to automatically manage
-# roxygen namespace tags. Modify with care!
-## usethis namespace: start
-#' @importFrom tibble tibble
-## usethis namespace: end
-NULL
-
-.sim_state <- new.env()
