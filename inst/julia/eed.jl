@@ -259,7 +259,8 @@ function run(growth, par, vr, X0, N0, ids0, times, E, U, Z, rate, lineage, jump,
     Random.seed!(Int(seed))
     prob = stochastic ? SDEProblem(rhs!, noise!, u0, (t0, tmax), p) : ODEProblem(rhs!, u0, (t0, tmax), p)
     sol = solve(prob, alg; reltol = rtol, abstol = atol, callback = CallbackSet(cbs...), tstops = tstops,
-                save_everystep = false, save_start = false, save_end = true)
+                save_everystep = false, save_start = false, save_end = true,
+                maxiters = typemax(Int))  # long runs need many steps; max_species and the caller bound the cost
 
     # long table of saved states
     st, sid, sN = Float64[], Int[], Float64[]
