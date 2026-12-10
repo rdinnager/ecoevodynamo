@@ -190,6 +190,113 @@ eed_model_nichefillr <- function(par, evo_rate = 0.01, gradient = c("correct", "
   }, par = par, evo_rate = evo_rate, name = "nichefillr (2019) competition model")
 }
 
+#' Landscape acting on birth or death
+#'
+#' A variant of [eed_model_nichefillr()] in which the rugged landscape acts on
+#' per-capita birth or death, as in MacArthur's consumer–resource derivation,
+#' instead of setting the carrying capacity directly:
+#'
+#' \deqn{g(y) = b(y) (\rho - S(y)) - m(y), \quad
+#'   S(y) = \sum_s c_s \exp(-(\sum_i (x_{si} - y_i)^2 / 2\gamma_i^2)^{D_0}) N_s}
+#'
+#' with \eqn{c_s = 1} for the mutant's own species and \eqn{C} otherwise.
+#' Both modes are scaled so that a species alone settles at
+#' \eqn{K_e(y) = K(y) - \delta}, where \eqn{K(y)} is the `nichefillr` landscape;
+#' `delta > 0` lowers the whole landscape, so valleys where
+#' \eqn{K(y) < \delta} become sinks (negative growth even when alone).
+#'
+#' * `mode = "death"`: \eqn{b = 1/\bar K}, \eqn{\rho = K_{max}} and
+#'   \eqn{m(y) = (\rho - K_e(y)) / \bar K}, so \eqn{g = (K_e(y) - S(y)) / \bar K}.
+#' * `mode = "birth"`: constant death \eqn{m_0 = (\rho - \bar K)/\bar K}, with
+#'   \eqn{\rho = 2 K_{max}} and \eqn{b(y) = m_0 / (\rho - K_e(y))}.
+#'
+#' \eqn{\bar K} (`Kbar`) sets the time scale: at \eqn{K_e = \bar K} the
+#' per-capita response to competitors, \eqn{\partial g / \partial S}, equals
+#' that of the `nichefillr` model, \eqn{1/K}. With `delta = 0` both modes have
+#' the same equilibria as [eed_model_nichefillr()], and at an ecological
+#' equilibrium their selection gradients differ from it only by a positive
+#' factor per species (\eqn{K/\bar K} for death, \eqn{b K} for birth).
+#'
+#' @param par As for [eed_model_nichefillr()].
+#' @param evo_rate Rate of trait evolution.
+#' @param mode `"death"` or `"birth"`: which vital rate the landscape acts on.
+#' @param delta Amount subtracted from the landscape (sink depth); 0 or more.
+#' @param Kbar Reference carrying capacity for the time scale; defaults to the
+#'   mean height of the landscape at its peak centres.
+#' @return An [eed_model()].
+#' @export
+eed_model_vital <- function(par, evo_rate = 0.01, mode = c("death", "birth"), delta = 0, Kbar = NULL) {
+  mode <- match.arg(mode)
+  need <- c("h0", "a", "hz", "biz", "sigiz", "Pz", "P0", "sig0i", "gamma_i", "D0", "C")
+  miss <- setdiff(need, names(par))
+  if (length(miss)) stop("`par` is missing: ", paste(miss, collapse = ", "), call. = FALSE)
+  if (!is.numeric(delta) || length(delta) != 1 || delta < 0) stop("`delta` must be one number, 0 or more.", call. = FALSE)
+  par <- par[need]
+  par$biz <- as.matrix(par$biz); par$sigiz <- as.matrix(par$sigiz)
+  ## landscape heights at the peak centres: Kmax, and the default Kbar
+  Kc <- landscape_K(t(par$biz), par)
+  Kmax <- max(Kc)
+  if (is.null(Kbar)) Kbar <- mean(Kc)
+  par$delta <- delta
+  par$Kbar <- Kbar
+  if (mode == "death") {
+    par$rho <- Kmax
+  } else {
+    par$rho <- 2 * Kmax
+    par$m0 <- (par$rho - Kbar) / Kbar
+  }
+  Ke_S <- quote({
+    m <- nrow(X)
+    d <- ncol(X)
+    n <- nrow(y)
+    b1 <- 0
+    for (k in seq_len(d)) {
+      b1 <- b1 + y[, k]^2 / (2 * par$sig0i[k]^2)
+    }
+    asum <- par$a
+    for (z in seq_len(length(par$hz))) {
+      b2 <- 0
+      for (k in seq_len(d)) {
+        b2 <- b2 + (y[, k] - par$biz[k, z])^2 / (2 * par$sigiz[k, z]^2)
+      }
+      asum <- asum + par$hz[z] * exp(-b2^par$Pz[z])
+    }
+    Ke <- par$h0 * exp(-b1^par$P0) * asum - par$delta
+    comp <- 0
+    for (s in seq_len(m)) {
+      b3 <- 0
+      for (k in seq_len(d)) {
+        b3 <- b3 + (X[s, k] - y[, k])^2 / (2 * par$gamma_i[k]^2)
+      }
+      cs <- par$C + (1 - par$C) * (seq_len(n) == s)
+      comp <- comp + cs * exp(-b3^par$D0) * N[s]
+    }
+  })
+  tail_expr <- if (mode == "death") {
+    quote((Ke - comp) / par$Kbar)
+  } else {
+    quote(par$m0 / (par$rho - Ke) * (par$rho - comp) - par$m0)
+  }
+  body_expr <- as.call(c(as.list(Ke_S), tail_expr))
+  growth <- function(y, X, N, par) NULL
+  body(growth) <- body_expr
+  environment(growth) <- baseenv()
+  eed_model(growth, par = par, evo_rate = evo_rate,
+            name = sprintf("nichefillr landscape on %s (delta = %g)", mode, delta))
+}
+
+## nichefillr carrying capacity at the rows of Y (R only; for setup).
+landscape_K <- function(Y, par) {
+  Y <- as.matrix(Y)
+  b1 <- rowSums(sweep(Y^2, 2, 2 * par$sig0i^2, "/"))
+  s <- par$a
+  for (z in seq_along(par$hz)) {
+    b2 <- rowSums(sweep(sweep(Y, 2, par$biz[, z])^2, 2, 2 * par$sigiz[, z]^2, "/"))
+    s <- s + par$hz[z] * exp(-b2^par$Pz[z])
+  }
+  par$h0 * exp(-b1^par$P0) * s
+}
+
 #' Random landscape as in the 2019 `nichefillr` simulations
 #'
 #' A port of `nichefillr::generate_landscape2()`. Peak centres are drawn inside
