@@ -17,14 +17,70 @@
 #'   only).
 #' @param method Solver name. RTMB backend: a deSolve method (default
 #'   `"lsoda"`). Julia backend: `"Tsit5"` (default), `"Rodas5P"`, `"KenCarp4"`;
-#'   with noise `"SOSRI"` (default), `"SKenCarp"`, `"LambaEM"`.
+#'   with noise `"SOSRI"` (default), `"SKenCarp"`, `"LambaEM"`,
+#'   `"FellerSplit"` or `"Establish"`. See "Choosing a method with demographic
+#'   noise" below.
 #' @param rtol,atol Solver tolerances. Defaults are `1e-6` and `1e-8` for
 #'   deterministic runs and `1e-2` for both with `noise` (tight tolerances make
-#'   adaptive SDE solvers take tiny steps).
+#'   adaptive SDE solvers take tiny steps). Not used by `"FellerSplit"`.
+#' @param dt Fixed step for `method = "FellerSplit"` (default 0.1).
 #' @param seed Optional seed. All event randomness is drawn in R before the run,
 #'   so a seed fixes the event sequence for every backend. Setting it changes
 #'   the global random number stream.
 #' @param verbose Print progress.
+#'
+#' @section Choosing a method with demographic noise:
+#' Demographic noise has standard deviation proportional to \eqn{\sqrt{N}}, which
+#' has an infinite slope at \eqn{N = 0}. General-purpose SDE solvers handle this
+#' badly exactly where it matters, at small populations: a step approximates the
+#' change as Gaussian, which can throw a population of a few individuals below
+#' zero or past the extinction threshold. Adaptive solvers either fail
+#' (`"SOSRI"` stops with a step-size error) or must take very small steps
+#' (`"LambaEM"` needs tight tolerances, and then it is slow). The methods differ
+#' in how they treat this:
+#'
+#' * `"SOSRI"`, `"SKenCarp"`, `"LambaEM"`: Gaussian demographic noise in an
+#'   adaptive SDE solver. Fine without demographic noise, or when every
+#'   population stays large (hundreds of individuals or more); not recommended
+#'   when new species start small.
+#' * `"FellerSplit"`: fixed steps of length `dt` for the deterministic dynamics
+#'   and trait drift (Euler–Maruyama), each followed by an exact draw of the
+#'   demographic change over the step: the transition of
+#'   \eqn{dN = \sigma \sqrt{N} dW} (a Poisson–Gamma mixture), with
+#'   \eqn{\sigma^2} = `demographic_sd`^2 times turnover. It keeps abundances
+#'   non-negative and reaches zero exactly, so extinction by drift is
+#'   represented at any step size. The error is in the splitting (first order
+#'   in `dt`) and in the deterministic step. The general choice when small
+#'   populations and drift matter.
+#' * `"Establish"`: no demographic noise during the dynamics; instead each new
+#'   species survives its first generations with the probability that a
+#'   linear birth–death process started from `daughter_N / demographic_sd^2`
+#'   individuals escapes extinction, \eqn{1 - (D/B)^{n_0}}, with births
+#'   \eqn{B} and deaths \eqn{D} at its traits in the community at that moment.
+#'   The fastest. It treats drift only at the moment of origin, so a species
+#'   that later spends a long time at low abundance is not exposed to it; use it
+#'   when establishment is the step where drift matters.
+#'
+#' @section Checking that the integrator is not driving the results:
+#' Integrator error can change a result systematically (for example, too many
+#' extinctions), and this does not average away over replicates. Before
+#' interpreting a sweep:
+#'
+#' 1. **Step-size convergence.** Repeat a few runs at `dt` (or tolerance)
+#'    halved twice, with several seeds each. The summaries you will analyse
+#'    (richness, extinction counts, event rates) should not drift with step
+#'    size beyond their seed-to-seed spread.
+#' 2. **Method agreement.** Without demographic noise, the method you use
+#'    should match a deterministic solver at tight tolerance (`"Tsit5"`,
+#'    `rtol = 1e-8`) on the same seed.
+#' 3. **A known answer.** For a single species with no speciation, the
+#'    probability that a population of a few individuals is lost should match
+#'    the birth–death result \eqn{(D/B)^{n_0}}; the extinction rate of a
+#'    resident at equilibrium should fall roughly exponentially with
+#'    `1 / demographic_sd^2`.
+#' 4. **Compare methods.** `"FellerSplit"` and `"Establish"` make different
+#'    approximations; where they agree, the result is unlikely to be an
+#'    artefact of either.
 #'
 #' @return An object of class `eed_sim`: `states` (a long data frame of saved
 #'   states: time, id, N and one column per trait), `events` (the event log),
@@ -35,7 +91,8 @@
 eed_simulate <- function(model, state, times, events = eed_events(),
                          backend = c("auto", "rtmb", "julia"), noise = NULL,
                          method = NULL, rtol = NULL, atol = NULL, seed = NULL,
-                         verbose = FALSE) {
+                         verbose = FALSE, dt = 0.1) {
+  stopifnot(is.numeric(dt), length(dt) == 1, dt > 0)
   stopifnot(inherits(model, "eed_model"), inherits(state, "eed_state"),
             inherits(events, "eed_events"))
   backend <- match.arg(backend)
@@ -58,7 +115,7 @@ eed_simulate <- function(model, state, times, events = eed_events(),
   t0 <- proc.time()[["elapsed"]]
   run <- switch(backend,
     rtmb = run_rtmb(model, state, times, events, streams, method %||% "lsoda", rtol, atol, verbose),
-    julia = run_julia(model, state, times, events, streams, noise, method, rtol, atol, verbose))
+    julia = run_julia(model, state, times, events, streams, noise, method, rtol, atol, verbose, dt))
   if (identical(run$stopped, "max_species")) {
     warning(runaway_message(events, run$t_end, run$events), call. = FALSE)
   }

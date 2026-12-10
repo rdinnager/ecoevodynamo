@@ -6,7 +6,8 @@
 .jl <- new.env(parent = emptyenv())
 
 julia_packages <- c("OrdinaryDiffEq", "OrdinaryDiffEqTsit5", "OrdinaryDiffEqRosenbrock",
-                    "OrdinaryDiffEqSDIRK", "StochasticDiffEq", "DiffEqCallbacks", "ForwardDiff")
+                    "OrdinaryDiffEqSDIRK", "StochasticDiffEq", "DiffEqCallbacks", "ForwardDiff",
+                    "Distributions")
 
 #' Julia backend setup
 #'
@@ -142,12 +143,12 @@ eed_noise <- function(trait_sd = 0, demographic_sd = 0, environmental_sd = 0,
                  trait_N_floor = trait_N_floor), class = "eed_noise")
 }
 
-run_julia <- function(model, state, times, events, streams, noise, method, rtol, atol, verbose) {
+run_julia <- function(model, state, times, events, streams, noise, method, rtol, atol, verbose, dt = 0.1) {
   nm <- julia_define(model)
   d <- ncol(state$X)
   stochastic <- !is.null(noise)
   if (is.null(method)) method <- if (stochastic) "SOSRI" else "Tsit5"
-  ok <- if (stochastic) c("SOSRI", "SKenCarp", "LambaEM") else c("Tsit5", "Rodas5P", "KenCarp4")
+  ok <- if (stochastic) c("SOSRI", "SKenCarp", "LambaEM", "FellerSplit", "Establish") else c("Tsit5", "Rodas5P", "KenCarp4")
   if (!method %in% ok) {
     stop("Julia method must be one of ", paste(ok, collapse = ", "),
          if (stochastic) " with noise" else " without noise", ".", call. = FALSE)
@@ -166,7 +167,7 @@ run_julia <- function(model, state, times, events, streams, noise, method, rtol,
     as.numeric(events$birth_extinction_N), as.numeric(noise$environmental_sd), nm[["turnover"]],
     as.numeric(if (is.null(noise$trait_N_ref)) 0 else noise$trait_N_ref),
     as.numeric(if (is.null(noise$trait_N_floor)) 1e-3 else noise$trait_N_floor),
-    as.numeric(if (is.null(events$floor_N)) 0 else events$floor_N))
+    as.numeric(if (is.null(events$floor_N)) 0 else events$floor_N), as.numeric(dt))
   if (!r$retcode %in% c("Success", "Terminated")) {
     warning("Julia solver returned ", r$retcode, "; returning what was computed.", call. = FALSE)
   }

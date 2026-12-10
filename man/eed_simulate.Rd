@@ -15,7 +15,8 @@ eed_simulate(
   rtol = NULL,
   atol = NULL,
   seed = NULL,
-  verbose = FALSE
+  verbose = FALSE,
+  dt = 0.1
 )
 }
 \arguments{
@@ -38,17 +39,21 @@ only).}
 
 \item{method}{Solver name. RTMB backend: a deSolve method (default
 \code{"lsoda"}). Julia backend: \code{"Tsit5"} (default), \code{"Rodas5P"}, \code{"KenCarp4"};
-with noise \code{"SOSRI"} (default), \code{"SKenCarp"}, \code{"LambaEM"}.}
+with noise \code{"SOSRI"} (default), \code{"SKenCarp"}, \code{"LambaEM"},
+\code{"FellerSplit"} or \code{"Establish"}. See "Choosing a method with demographic
+noise" below.}
 
 \item{rtol, atol}{Solver tolerances. Defaults are \code{1e-6} and \code{1e-8} for
 deterministic runs and \code{1e-2} for both with \code{noise} (tight tolerances make
-adaptive SDE solvers take tiny steps).}
+adaptive SDE solvers take tiny steps). Not used by \code{"FellerSplit"}.}
 
 \item{seed}{Optional seed. All event randomness is drawn in R before the run,
 so a seed fixes the event sequence for every backend. Setting it changes
 the global random number stream.}
 
 \item{verbose}{Print progress.}
+
+\item{dt}{Fixed step for \code{method = "FellerSplit"} (default 0.1).}
 }
 \value{
 An object of class \code{eed_sim}: \code{states} (a long data frame of saved
@@ -62,3 +67,62 @@ Integrates the ecological and evolutionary equations of \code{model} together,
 applying the speciation and extinction rules in \code{events} between solver
 segments.
 }
+\section{Choosing a method with demographic noise}{
+
+Demographic noise has standard deviation proportional to \eqn{\sqrt{N}}, which
+has an infinite slope at \eqn{N = 0}. General-purpose SDE solvers handle this
+badly exactly where it matters, at small populations: a step approximates the
+change as Gaussian, which can throw a population of a few individuals below
+zero or past the extinction threshold. Adaptive solvers either fail
+(\code{"SOSRI"} stops with a step-size error) or must take very small steps
+(\code{"LambaEM"} needs tight tolerances, and then it is slow). The methods differ
+in how they treat this:
+\itemize{
+\item \code{"SOSRI"}, \code{"SKenCarp"}, \code{"LambaEM"}: Gaussian demographic noise in an
+adaptive SDE solver. Fine without demographic noise, or when every
+population stays large (hundreds of individuals or more); not recommended
+when new species start small.
+\item \code{"FellerSplit"}: fixed steps of length \code{dt} for the deterministic dynamics
+and trait drift (Euler–Maruyama), each followed by an exact draw of the
+demographic change over the step: the transition of
+\eqn{dN = \sigma \sqrt{N} dW} (a Poisson–Gamma mixture), with
+\eqn{\sigma^2} = \code{demographic_sd}^2 times turnover. It keeps abundances
+non-negative and reaches zero exactly, so extinction by drift is
+represented at any step size. The error is in the splitting (first order
+in \code{dt}) and in the deterministic step. The general choice when small
+populations and drift matter.
+\item \code{"Establish"}: no demographic noise during the dynamics; instead each new
+species survives its first generations with the probability that a
+linear birth–death process started from \code{daughter_N / demographic_sd^2}
+individuals escapes extinction, \eqn{1 - (D/B)^{n_0}}, with births
+\eqn{B} and deaths \eqn{D} at its traits in the community at that moment.
+The fastest. It treats drift only at the moment of origin, so a species
+that later spends a long time at low abundance is not exposed to it; use it
+when establishment is the step where drift matters.
+}
+}
+
+\section{Checking that the integrator is not driving the results}{
+
+Integrator error can change a result systematically (for example, too many
+extinctions), and this does not average away over replicates. Before
+interpreting a sweep:
+\enumerate{
+\item \strong{Step-size convergence.} Repeat a few runs at \code{dt} (or tolerance)
+halved twice, with several seeds each. The summaries you will analyse
+(richness, extinction counts, event rates) should not drift with step
+size beyond their seed-to-seed spread.
+\item \strong{Method agreement.} Without demographic noise, the method you use
+should match a deterministic solver at tight tolerance (\code{"Tsit5"},
+\code{rtol = 1e-8}) on the same seed.
+\item \strong{A known answer.} For a single species with no speciation, the
+probability that a population of a few individuals is lost should match
+the birth–death result \eqn{(D/B)^{n_0}}; the extinction rate of a
+resident at equilibrium should fall roughly exponentially with
+\code{1 / demographic_sd^2}.
+\item \strong{Compare methods.} \code{"FellerSplit"} and \code{"Establish"} make different
+approximations; where they agree, the result is unlikely to be an
+artefact of either.
+}
+}
+

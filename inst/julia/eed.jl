@@ -9,7 +9,7 @@
 module EED
 
 using OrdinaryDiffEq, OrdinaryDiffEqTsit5, OrdinaryDiffEqRosenbrock, OrdinaryDiffEqSDIRK
-using StochasticDiffEq, DiffEqCallbacks, ForwardDiff, Random
+using StochasticDiffEq, DiffEqCallbacks, ForwardDiff, Random, Distributions
 
 const SciMLBase = OrdinaryDiffEq.SciMLBase
 
@@ -88,6 +88,73 @@ function noise!(du, u, p, t)
         D[d+1, i] = p.demog_sd * sqrt(Ti * Ni) + p.env_sd * U[d+1, i]
     end
     nothing
+end
+
+# per-capita turnover of every species at its own traits (1 without a turnover function)
+function turnover_all(p, u)
+    d = p.d
+    m = nspecies(u, d)
+    p.turnover === nothing && return ones(m)
+    U = reshape(u, d + 1, m)
+    X = permutedims(U[1:d, :])
+    TV = p.turnover(X, X, U[d+1, :], p.par)
+    TV isa AbstractArray ? Float64.(TV) : fill(Float64(TV), m)
+end
+
+# "FellerSplit": after each fixed step of length h, replace every abundance by a
+# draw from the exact transition of dN = sigma sqrt(N) dW over h, with
+# sigma^2 = demog_sd^2 * T (turnover T held fixed over the step): a Poisson
+# number of exponential clusters, K ~ Poisson(c N), N' ~ Gamma(K, 1/c),
+# c = 2 / (sigma^2 h). It keeps the mean, never goes negative, and reaches 0
+# exactly (then the species is removed).
+function feller!(integ, c)
+    p = integ.p
+    h = integ.t - integ.tprev
+    h > 0 || return nothing
+    d = p.d
+    T = turnover_all(p, integ.u)
+    s2 = p.demog_est^2
+    for i in 1:nspecies(integ.u, d)
+        j = i * (d + 1)
+        N = integ.u[j]
+        v = s2 * max(T[i], 0.0)
+        (N > 0 && v > 0) || continue
+        cc = 2 / (v * h)
+        K = rand(Poisson(cc * N))
+        integ.u[j] = K == 0 ? 0.0 : rand(Gamma(K, 1 / cc))
+    end
+    SciMLBase.u_modified!(integ, true)
+    if !c.checks
+        m = cull!(integ, c, max(c.thr, eps()))
+        if m == 0
+            terminate!(integ)
+        elseif c.lineage && m < length(T)
+            schedule!(integ, c, m)
+        end
+    end
+    nothing
+end
+
+# "Establish": a new daughter survives demographic drift with the probability
+# that a linear birth-death process started from n0 = daughter_N / demog_sd^2
+# individuals escapes extinction, 1 - (D/B)^n0, with per-capita births
+# B = (T + g)/2 and deaths D = (T - g)/2 at the daughter's traits in the current
+# community. Returns true if it establishes.
+function establishes(integ)
+    p = integ.p
+    d = p.d
+    u = integ.u
+    m = nspecies(u, d)
+    U = reshape(u, d + 1, m)
+    X = permutedims(U[1:d, :])
+    _, g0 = selection(p.growth, X, U[d+1, :], p.par)
+    T = turnover_all(p, u)
+    g, Tm = g0[m], max(T[m], abs(g0[m]))
+    B, D = (Tm + g) / 2, (Tm - g) / 2
+    B <= D && return false
+    D <= 0 && return true
+    n0 = u[end] / p.demog_est^2
+    rand() < 1 - (D / B)^n0
 end
 
 mutable struct Ctx
@@ -192,6 +259,15 @@ function speciate!(integ, c::Ctx)
     push!(c.ids, newid)
     push!(c.log_t, integ.t); push!(c.log_ev, "speciation"); push!(c.log_id, newid); push!(c.log_parent, c.ids[p])
     SciMLBase.u_modified!(integ, true)
+    if integ.p.mode == :establish && integ.p.demog_est > 0 && !establishes(integ)
+        # lost to drift at once: logged as an extinction at the same time
+        push!(c.log_t, integ.t); push!(c.log_ev, "extinction"); push!(c.log_id, newid); push!(c.log_parent, -1)
+        pop!(c.ids)
+        deleteat!(integ, collect((length(integ.u) - d):length(integ.u)))
+        SciMLBase.u_modified!(integ, true)
+        schedule!(integ, c, m)
+        return nothing
+    end
     if m + 1 > c.max_species
         c.hit_max_species = true
         terminate!(integ)
@@ -224,7 +300,8 @@ end
 
 const ALGS = Dict(
     "Tsit5" => () -> Tsit5(), "Rodas5P" => () -> Rodas5P(), "KenCarp4" => () -> KenCarp4(),
-    "SOSRI" => () -> SOSRI(), "SKenCarp" => () -> SKenCarp(), "LambaEM" => () -> LambaEM())
+    "SOSRI" => () -> SOSRI(), "SKenCarp" => () -> SKenCarp(), "LambaEM" => () -> LambaEM(),
+    "FellerSplit" => () -> EM(), "Establish" => () -> SOSRI())
 
 function toblock(X::AbstractMatrix, N)
     m, d = size(X)
@@ -240,13 +317,16 @@ end
 function run(growth, par, vr, X0, N0, ids0, times, E, U, Z, rate, lineage, jump, daughter_N, thr,
              max_species, alg_name, rtol, atol, stochastic, trait_sd, demog_sd, seed,
              V, checks, check_rate, birth_thr, env_sd, turnover = nothing, trait_N_ref = 0.0,
-             trait_N_floor = 1e-3, floor_N = 0.0)
+             trait_N_floor = 1e-3, floor_N = 0.0, dt = 0.0)
     N0 = asvec(N0)
     X0 = reshape(asvec(X0), length(N0), :)
     d = size(X0, 2)
     times = asvec(times)
-    p = (growth = growth, par = par, vr = asvec(vr), d = d,
-         trait_sd = asvec(trait_sd), demog_sd = Float64(demog_sd), env_sd = Float64(env_sd),
+    # FellerSplit and Establish handle demographic noise themselves, outside the SDE
+    mode = alg_name == "FellerSplit" ? :split : alg_name == "Establish" ? :establish : :sde
+    p = (growth = growth, par = par, vr = asvec(vr), d = d, mode = mode,
+         trait_sd = asvec(trait_sd), demog_sd = mode == :sde ? Float64(demog_sd) : 0.0,
+         demog_est = Float64(demog_sd), env_sd = Float64(env_sd),
          turnover = turnover, trait_N_ref = Float64(trait_N_ref), trait_N_floor = Float64(trait_N_floor))
     u0 = toblock(X0, N0)
     t0, tmax = first(times), last(times)
@@ -278,6 +358,10 @@ function run(growth, par, vr, X0, N0, ids0, times, E, U, Z, rate, lineage, jump,
                                     end;
                                     save_positions = (false, false)))
     end
+    if mode == :split && demog_sd > 0
+        push!(cbs, DiscreteCallback((u, t, integ) -> true, integ -> feller!(integ, c);
+                                    save_positions = (false, false)))
+    end
     if !c.checks && thr > 0
         push!(cbs, ContinuousCallback((u, t, integ) -> minimum(abund(u, d)) - c.thr,
                                       integ -> extinguish!(integ, c);
@@ -286,7 +370,8 @@ function run(growth, par, vr, X0, N0, ids0, times, E, U, Z, rate, lineage, jump,
     alg = ALGS[alg_name]()
     Random.seed!(Int(seed))
     prob = stochastic ? SDEProblem(rhs!, noise!, u0, (t0, tmax), p) : ODEProblem(rhs!, u0, (t0, tmax), p)
-    sol = solve(prob, alg; reltol = rtol, abstol = atol, callback = CallbackSet(cbs...), tstops = tstops,
+    fixed = mode == :split ? (dt = Float64(dt), adaptive = false) : (reltol = rtol, abstol = atol)
+    sol = solve(prob, alg; fixed..., callback = CallbackSet(cbs...), tstops = tstops,
                 save_everystep = false, save_start = false, save_end = true,
                 maxiters = typemax(Int))  # long runs need many steps; max_species and the caller bound the cost
 
