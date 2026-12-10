@@ -34,6 +34,11 @@
 #'   \eqn{V_g}): a scalar, or one value per trait. Trait `k` of species `r`
 #'   changes at rate `evo_rate[k] * N[r] * dg/dy_k`.
 #' @param name Optional label.
+#' @param turnover Optional function `function(y, X, N, par)`, written under the
+#'   same rules as `growth`, giving each species' per-capita births plus
+#'   deaths. With it, demographic noise (see [eed_noise()]) has variance
+#'   proportional to turnover times `N`, as in a birth–death process; without
+#'   it, turnover is taken as 1.
 #'
 #' @return An object of class `eed_model`.
 #' @export
@@ -47,10 +52,13 @@
 #'   1 - comp / K
 #' }, par = list(width = 4, gamma = 0.5))
 #' mod
-eed_model <- function(growth, par = list(), evo_rate = 0.01, name = NULL) {
+eed_model <- function(growth, par = list(), evo_rate = 0.01, name = NULL, turnover = NULL) {
   if (!is.function(growth)) stop("`growth` must be a function.", call. = FALSE)
   if (!identical(names(formals(growth)), c("y", "X", "N", "par"))) {
     stop("`growth` must have arguments (y, X, N, par), in that order.", call. = FALSE)
+  }
+  if (!is.null(turnover) && (!is.function(turnover) || !identical(names(formals(turnover)), c("y", "X", "N", "par")))) {
+    stop("`turnover` must be a function with arguments (y, X, N, par), in that order.", call. = FALSE)
   }
   if (!is.list(par) || (length(par) > 0 && (is.null(names(par)) || any(names(par) == "")))) {
     stop("`par` must be a named list.", call. = FALSE)
@@ -63,7 +71,7 @@ eed_model <- function(growth, par = list(), evo_rate = 0.01, name = NULL) {
   if (!is.numeric(evo_rate) || any(evo_rate < 0)) {
     stop("`evo_rate` must be non-negative.", call. = FALSE)
   }
-  structure(list(growth = growth, par = par, evo_rate = evo_rate, name = name),
+  structure(list(growth = growth, par = par, evo_rate = evo_rate, name = name, turnover = turnover),
             class = "eed_model")
 }
 

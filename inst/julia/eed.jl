@@ -64,18 +64,28 @@ function rhs!(du, u, p, t)
     nothing
 end
 
-# Diagonal noise: Brownian trait drift, and noise on N with coefficient
-# demog_sd * sqrt(N) + env_sd * N (demographic and environmental).
+# Diagonal noise: Brownian trait drift (constant, or scaling as 1/sqrt(N) when
+# trait_N_ref > 0), and noise on N with coefficient
+# demog_sd * sqrt(T * N) + env_sd * N, where T is per-capita turnover (births plus
+# deaths) from the model's turnover function, or 1 without one.
 function noise!(du, u, p, t)
     d = p.d
     m = length(u) ÷ (d + 1)
     U = reshape(u, d + 1, m)
     D = reshape(du, d + 1, m)
+    TV = nothing
+    if p.turnover !== nothing && p.demog_sd > 0
+        X = permutedims(U[1:d, :])
+        TV = p.turnover(X, X, U[d+1, :], p.par)
+    end
     @inbounds for i in 1:m
+        Ni = max(U[d+1, i], zero(eltype(u)))
+        tf = p.trait_N_ref > 0 ? sqrt(p.trait_N_ref / max(Ni, p.trait_N_floor)) : one(eltype(u))
         for k in 1:d
-            D[k, i] = p.trait_sd[k]
+            D[k, i] = p.trait_sd[k] * tf
         end
-        D[d+1, i] = p.demog_sd * sqrt(max(U[d+1, i], zero(eltype(u)))) + p.env_sd * U[d+1, i]
+        Ti = TV === nothing ? one(eltype(u)) : max((TV isa AbstractArray ? TV[i] : TV), zero(eltype(u)))
+        D[d+1, i] = p.demog_sd * sqrt(Ti * Ni) + p.env_sd * U[d+1, i]
     end
     nothing
 end
@@ -229,13 +239,15 @@ end
 
 function run(growth, par, vr, X0, N0, ids0, times, E, U, Z, rate, lineage, jump, daughter_N, thr,
              max_species, alg_name, rtol, atol, stochastic, trait_sd, demog_sd, seed,
-             V, checks, check_rate, birth_thr, env_sd)
+             V, checks, check_rate, birth_thr, env_sd, turnover = nothing, trait_N_ref = 0.0,
+             trait_N_floor = 1e-3)
     N0 = asvec(N0)
     X0 = reshape(asvec(X0), length(N0), :)
     d = size(X0, 2)
     times = asvec(times)
     p = (growth = growth, par = par, vr = asvec(vr), d = d,
-         trait_sd = asvec(trait_sd), demog_sd = Float64(demog_sd), env_sd = Float64(env_sd))
+         trait_sd = asvec(trait_sd), demog_sd = Float64(demog_sd), env_sd = Float64(env_sd),
+         turnover = turnover, trait_N_ref = Float64(trait_N_ref), trait_N_floor = Float64(trait_N_floor))
     u0 = toblock(X0, N0)
     t0, tmax = first(times), last(times)
     c = Ctx(d, Int.(asvec(ids0)), Int(maximum(asvec(ids0))) + 1, Inf, 1, 1, asvec(E),
@@ -283,8 +295,15 @@ function run(growth, par, vr, X0, N0, ids0, times, E, U, Z, rate, lineage, jump,
      hit_max_events = c.hit_max_events, hit_max_species = c.hit_max_species)
 end
 
-run_named(gname, pname, args...) =
-    run(getfield(Main, Symbol(gname)), getfield(Main, Symbol(pname)), args...)
+# args: as for run(), positionally; a 27th (the turnover function's name, "" for
+# none) is looked up in Main.
+function run_named(gname, pname, args...)
+    a = collect(Any, args)
+    if length(a) >= 27
+        a[27] = a[27] == "" ? nothing : getfield(Main, Symbol(a[27]))
+    end
+    run(getfield(Main, Symbol(gname)), getfield(Main, Symbol(pname)), a...)
+end
 
 function rhs_named(gname, pname, vr, X, N)
     N = asvec(N)

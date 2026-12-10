@@ -4,22 +4,42 @@
 \alias{eed_noise}
 \title{Stochastic dynamics}
 \usage{
-eed_noise(trait_sd = 0, demographic_sd = 0, environmental_sd = 0)
+eed_noise(
+  trait_sd = 0,
+  demographic_sd = 0,
+  environmental_sd = 0,
+  trait_N_ref = 0,
+  trait_N_floor = 0.001
+)
 }
 \arguments{
 \item{trait_sd}{Trait noise; scalar or one value per trait.}
 
-\item{demographic_sd}{Demographic noise, scaling with \code{sqrt(N)}.}
+\item{demographic_sd}{Demographic noise coefficient (see above).}
 
 \item{environmental_sd}{Environmental noise, proportional to \code{N}.}
+
+\item{trait_N_ref}{Abundance at which trait drift equals \code{trait_sd}; 0 (the
+default) makes trait drift independent of abundance.}
+
+\item{trait_N_floor}{Abundance below which trait drift stops growing.}
 }
 \value{
 An object of class \code{eed_noise}.
 }
 \description{
 Adds noise to the eco-evolutionary equations (Julia backend only): Brownian
-drift of each trait with standard deviation \code{trait_sd} per unit time, and
-noise on each abundance, \verb{(demographic_sd * sqrt(N) + environmental_sd * N) dW}
-(one Wiener process per abundance). The 2019 \code{nichefillr} runs used
-\code{trait_sd = 2 * V} and \code{environmental_sd = 0.1}.
+drift of each trait, and noise on each abundance,
+\verb{(demographic_sd * sqrt(T * N) + environmental_sd * N) dW} (one Wiener
+process per abundance), where \code{T} is the species' per-capita turnover
+(births plus deaths) from the model's \code{turnover} function, or 1 if it has
+none. For a birth–death process with \code{Omega} individuals per unit of
+abundance, \code{demographic_sd = 1 / sqrt(Omega)}. The 2019 \code{nichefillr} runs
+used \code{trait_sd = 2 * V} and \code{environmental_sd = 0.1}.
+}
+\details{
+Trait drift has standard deviation \code{trait_sd} per unit time, or, with
+\code{trait_N_ref > 0}, \code{trait_sd * sqrt(trait_N_ref / max(N, trait_N_floor))}:
+genetic drift of a mean trait, whose variance scales inversely with
+population size, equal to \code{trait_sd} at abundance \code{trait_N_ref}.
 }

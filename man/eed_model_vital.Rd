@@ -54,4 +54,8 @@ that of the \code{nichefillr} model, \eqn{1/K}. With \code{delta = 0} both modes
 the same equilibria as \code{\link[=eed_model_nichefillr]{eed_model_nichefillr()}}, and at an ecological
 equilibrium their selection gradients differ from it only by a positive
 factor per species (\eqn{K/\bar K} for death, \eqn{b K} for birth).
+
+The model carries a \code{turnover} function (per-capita births plus
+deaths, with competition acting on births) for demographic noise; see
+\code{\link[=eed_noise]{eed_noise()}}.
 }

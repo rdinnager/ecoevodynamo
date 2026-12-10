@@ -223,6 +223,9 @@ eed_model_nichefillr <- function(par, evo_rate = 0.01, gradient = c("correct", "
 #' @param delta Amount subtracted from the landscape (sink depth); 0 or more.
 #' @param Kbar Reference carrying capacity for the time scale; defaults to the
 #'   mean height of the landscape at its peak centres.
+#' @details The model carries a `turnover` function (per-capita births plus
+#'   deaths, with competition acting on births) for demographic noise; see
+#'   [eed_noise()].
 #' @return An [eed_model()].
 #' @export
 eed_model_vital <- function(par, evo_rate = 0.01, mode = c("death", "birth"), delta = 0, Kbar = NULL) {
@@ -277,12 +280,21 @@ eed_model_vital <- function(par, evo_rate = 0.01, mode = c("death", "birth"), de
   } else {
     quote(par$m0 / (par$rho - Ke) * (par$rho - comp) - par$m0)
   }
-  body_expr <- as.call(c(as.list(Ke_S), tail_expr))
-  growth <- function(y, X, N, par) NULL
-  body(growth) <- body_expr
-  environment(growth) <- baseenv()
-  eed_model(growth, par = par, evo_rate = evo_rate,
-            name = sprintf("nichefillr landscape on %s (delta = %g)", mode, delta))
+  ## per-capita births plus deaths, for demographic noise (competition acts on births)
+  turn_expr <- if (mode == "death") {
+    quote((2 * par$rho - comp - Ke) / par$Kbar)
+  } else {
+    quote(par$m0 / (par$rho - Ke) * (par$rho - comp) + par$m0)
+  }
+  make_fn <- function(tail) {
+    f <- function(y, X, N, par) NULL
+    body(f) <- as.call(c(as.list(Ke_S), tail))
+    environment(f) <- baseenv()
+    f
+  }
+  eed_model(make_fn(tail_expr), par = par, evo_rate = evo_rate,
+            name = sprintf("nichefillr landscape on %s (delta = %g)", mode, delta),
+            turnover = make_fn(turn_expr))
 }
 
 ## nichefillr carrying capacity at the rows of Y (R only; for setup).

@@ -4,7 +4,7 @@
 \alias{eed_model}
 \title{Define an eco-evolutionary model}
 \usage{
-eed_model(growth, par = list(), evo_rate = 0.01, name = NULL)
+eed_model(growth, par = list(), evo_rate = 0.01, name = NULL, turnover = NULL)
 }
 \arguments{
 \item{growth}{Function \verb{function(y, X, N, par)}; see Details.}
@@ -16,6 +16,12 @@ eed_model(growth, par = list(), evo_rate = 0.01, name = NULL)
 changes at rate \code{evo_rate[k] * N[r] * dg/dy_k}.}
 
 \item{name}{Optional label.}
+
+\item{turnover}{Optional function \verb{function(y, X, N, par)}, written under the
+same rules as \code{growth}, giving each species' per-capita births plus
+deaths. With it, demographic noise (see \code{\link[=eed_noise]{eed_noise()}}) has variance
+proportional to turnover times \code{N}, as in a birth–death process; without
+it, turnover is taken as 1.}
 }
 \value{
 An object of class \code{eed_model}.

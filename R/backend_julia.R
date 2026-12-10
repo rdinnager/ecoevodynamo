@@ -80,7 +80,8 @@ jl_literal <- function(v) {
 ## distinct model); returns the Julia names.
 julia_define <- function(model) {
   julia_init()
-  key <- paste(c(deparse(model$growth), deparse(model$par, control = "digits17")), collapse = "\n")
+  key <- paste(c(deparse(model$growth), deparse(model$turnover), deparse(model$par, control = "digits17")),
+               collapse = "\n")
   hit <- match(key, .jl$keys)
   if (!is.na(hit)) return(.jl$names[[hit]])
   .jl$n <- .jl$n + 1L
@@ -90,9 +91,11 @@ julia_define <- function(model) {
     paste0("(", paste(sprintf("%s = %s", vapply(names(model$par), jl_name, ""),
                               vapply(model$par, jl_literal, "")), collapse = ", "), ",)")
   } else "NamedTuple()"
-  src <- paste0("const ", pname, " = ", par_src, "\n", eed_translate_julia(model, gname), "\nnothing")
+  tname <- if (is.null(model$turnover)) "" else sprintf("eed_turnover_%d", .jl$n)
+  src <- paste0("const ", pname, " = ", par_src, "\n", eed_translate_julia(model, gname),
+                if (nzchar(tname)) paste0("\n", eed_translate_julia(model$turnover, tname)), "\nnothing")
   JuliaConnectoR::juliaEval(src)
-  out <- c(growth = gname, par = pname)
+  out <- c(growth = gname, par = pname, turnover = tname)
   .jl$keys <- c(.jl$keys, key)
   .jl$names <- c(.jl$names, list(out))
   out
@@ -109,20 +112,34 @@ julia_rhs <- function(model, X, N) {
 #' Stochastic dynamics
 #'
 #' Adds noise to the eco-evolutionary equations (Julia backend only): Brownian
-#' drift of each trait with standard deviation `trait_sd` per unit time, and
-#' noise on each abundance, `(demographic_sd * sqrt(N) + environmental_sd * N) dW`
-#' (one Wiener process per abundance). The 2019 `nichefillr` runs used
-#' `trait_sd = 2 * V` and `environmental_sd = 0.1`.
+#' drift of each trait, and noise on each abundance,
+#' `(demographic_sd * sqrt(T * N) + environmental_sd * N) dW` (one Wiener
+#' process per abundance), where `T` is the species' per-capita turnover
+#' (births plus deaths) from the model's `turnover` function, or 1 if it has
+#' none. For a birth–death process with `Omega` individuals per unit of
+#' abundance, `demographic_sd = 1 / sqrt(Omega)`. The 2019 `nichefillr` runs
+#' used `trait_sd = 2 * V` and `environmental_sd = 0.1`.
+#'
+#' Trait drift has standard deviation `trait_sd` per unit time, or, with
+#' `trait_N_ref > 0`, `trait_sd * sqrt(trait_N_ref / max(N, trait_N_floor))`:
+#' genetic drift of a mean trait, whose variance scales inversely with
+#' population size, equal to `trait_sd` at abundance `trait_N_ref`.
 #'
 #' @param trait_sd Trait noise; scalar or one value per trait.
-#' @param demographic_sd Demographic noise, scaling with `sqrt(N)`.
+#' @param demographic_sd Demographic noise coefficient (see above).
 #' @param environmental_sd Environmental noise, proportional to `N`.
+#' @param trait_N_ref Abundance at which trait drift equals `trait_sd`; 0 (the
+#'   default) makes trait drift independent of abundance.
+#' @param trait_N_floor Abundance below which trait drift stops growing.
 #' @return An object of class `eed_noise`.
 #' @export
-eed_noise <- function(trait_sd = 0, demographic_sd = 0, environmental_sd = 0) {
-  stopifnot(all(trait_sd >= 0), demographic_sd >= 0, environmental_sd >= 0)
+eed_noise <- function(trait_sd = 0, demographic_sd = 0, environmental_sd = 0,
+                      trait_N_ref = 0, trait_N_floor = 1e-3) {
+  stopifnot(all(trait_sd >= 0), demographic_sd >= 0, environmental_sd >= 0,
+            trait_N_ref >= 0, trait_N_floor > 0)
   structure(list(trait_sd = trait_sd, demographic_sd = demographic_sd,
-                 environmental_sd = environmental_sd), class = "eed_noise")
+                 environmental_sd = environmental_sd, trait_N_ref = trait_N_ref,
+                 trait_N_floor = trait_N_floor), class = "eed_noise")
 }
 
 run_julia <- function(model, state, times, events, streams, noise, method, rtol, atol, verbose) {
@@ -146,7 +163,9 @@ run_julia <- function(model, state, times, events, streams, noise, method, rtol,
     as.numeric(events$extinction_N), as.numeric(events$max_species), method, rtol, atol,
     stochastic, as.numeric(rep_len(noise$trait_sd, d)), as.numeric(noise$demographic_sd), seed,
     streams$V, events$extinction == "checks", as.numeric(events$check_rate),
-    as.numeric(events$birth_extinction_N), as.numeric(noise$environmental_sd))
+    as.numeric(events$birth_extinction_N), as.numeric(noise$environmental_sd), nm[["turnover"]],
+    as.numeric(if (is.null(noise$trait_N_ref)) 0 else noise$trait_N_ref),
+    as.numeric(if (is.null(noise$trait_N_floor)) 1e-3 else noise$trait_N_floor))
   if (!r$retcode %in% c("Success", "Terminated")) {
     warning("Julia solver returned ", r$retcode, "; returning what was computed.", call. = FALSE)
   }
