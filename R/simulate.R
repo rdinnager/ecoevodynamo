@@ -45,6 +45,9 @@ eed_simulate <- function(model, state, times, events = eed_events(),
   if (!is.null(noise) && backend != "julia") {
     stop("Stochastic dynamics (`noise`) need the Julia backend.", call. = FALSE)
   }
+  if (isTRUE(events$floor_N > 0) && backend != "julia") {
+    stop("An abundance floor (`floor_N`) needs the Julia backend.", call. = FALSE)
+  }
   check_model(model, state)
   if (is.null(rtol)) rtol <- if (is.null(noise)) 1e-6 else 1e-2
   if (is.null(atol)) atol <- if (is.null(noise)) 1e-8 else 1e-2

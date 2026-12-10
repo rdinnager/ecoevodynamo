@@ -190,7 +190,7 @@ eed_model_nichefillr <- function(par, evo_rate = 0.01, gradient = c("correct", "
   }, par = par, evo_rate = evo_rate, name = "nichefillr (2019) competition model")
 }
 
-#' Landscape acting on birth or death
+#' Landscape acting through births, deaths or efficiency
 #'
 #' A variant of [eed_model_nichefillr()] in which the rugged landscape acts on
 #' per-capita birth or death, as in MacArthur's consumer–resource derivation,
@@ -205,31 +205,62 @@ eed_model_nichefillr <- function(par, evo_rate = 0.01, gradient = c("correct", "
 #' `delta > 0` lowers the whole landscape, so valleys where
 #' \eqn{K(y) < \delta} become sinks (negative growth even when alone).
 #'
-#' * `mode = "death"`: \eqn{b = 1/\bar K}, \eqn{\rho = K_{max}} and
-#'   \eqn{m(y) = (\rho - K_e(y)) / \bar K}, so \eqn{g = (K_e(y) - S(y)) / \bar K}.
-#' * `mode = "birth"`: constant death \eqn{m_0 = (\rho - \bar K)/\bar K}, with
-#'   \eqn{\rho = 2 K_{max}} and \eqn{b(y) = m_0 / (\rho - K_e(y))}.
+#' * `mode = "rate"`: the landscape sets the intrinsic growth rate
+#'   \eqn{r(y) = K_e(y)/\bar K} and competition has a fixed per-capita cost,
+#'   so \eqn{g = (K_e(y) - S(y)) / \bar K}. How this splits into births and
+#'   deaths changes only turnover (and so demographic noise), not growth: with
+#'   \eqn{\beta = K_{max}/\bar K}, \eqn{w} = `landscape_births` and
+#'   \eqn{\phi} = `crowding_births`, births are
+#'   \eqn{\beta + w r(y) - \phi S/\bar K} and deaths are
+#'   \eqn{\beta - (1 - w) r(y) + (1 - \phi) S/\bar K}. The alias `"death"` is
+#'   `"rate"` with \eqn{w = 0} and \eqn{\phi = 1}: MacArthur's form
+#'   \eqn{b (\rho - S) - m(y)} with \eqn{b = 1/\bar K} and \eqn{\rho = K_{max}}.
+#' * `mode = "efficiency"` (alias `"birth"`): the landscape acts on conversion
+#'   efficiency \eqn{b(y)}, which scales both births and the cost of
+#'   competition. Death is constant, \eqn{m_0 = (\rho - \bar K)/\bar K}, with
+#'   \eqn{\rho = 2 K_{max}} and \eqn{b(y) = m_0 / (\rho - K_e(y))}; crowding
+#'   acts on births only.
 #'
 #' \eqn{\bar K} (`Kbar`) sets the time scale: at \eqn{K_e = \bar K} the
 #' per-capita response to competitors, \eqn{\partial g / \partial S}, equals
 #' that of the `nichefillr` model, \eqn{1/K}. With `delta = 0` both modes have
 #' the same equilibria as [eed_model_nichefillr()], and at an ecological
 #' equilibrium their selection gradients differ from it only by a positive
-#' factor per species (\eqn{K/\bar K} for death, \eqn{b K} for birth).
+#' factor per species (\eqn{K/\bar K} for rate, \eqn{b K} for efficiency).
 #'
 #' @param par As for [eed_model_nichefillr()].
 #' @param evo_rate Rate of trait evolution.
-#' @param mode `"death"` or `"birth"`: which vital rate the landscape acts on.
+#' @param mode `"rate"` or `"efficiency"`, or the aliases `"death"` (rate with
+#'   the landscape on deaths) and `"birth"` (efficiency). See Details.
+#' @param landscape_births For `mode = "rate"`: the share of the landscape
+#'   acting on births rather than deaths, 0 to 1.
+#' @param crowding_births For `mode = "rate"`: the share of competition acting
+#'   on births (less food) rather than deaths (crowding mortality), 0 to 1.
 #' @param delta Amount subtracted from the landscape (sink depth); 0 or more.
 #' @param Kbar Reference carrying capacity for the time scale; defaults to the
 #'   mean height of the landscape at its peak centres.
 #' @details The model carries a `turnover` function (per-capita births plus
-#'   deaths, with competition acting on births) for demographic noise; see
-#'   [eed_noise()].
+#'   deaths, each floored at zero) for demographic noise; see [eed_noise()].
 #' @return An [eed_model()].
 #' @export
-eed_model_vital <- function(par, evo_rate = 0.01, mode = c("death", "birth"), delta = 0, Kbar = NULL) {
+eed_model_vital <- function(par, evo_rate = 0.01, mode = c("rate", "efficiency", "death", "birth"),
+                            delta = 0, Kbar = NULL, landscape_births = 0, crowding_births = 1) {
   mode <- match.arg(mode)
+  for (w in list(landscape_births, crowding_births)) {
+    if (!is.numeric(w) || length(w) != 1 || w < 0 || w > 1) {
+      stop("`landscape_births` and `crowding_births` must be single numbers from 0 to 1.", call. = FALSE)
+    }
+  }
+  if (mode == "death") {
+    if (landscape_births != 0 || crowding_births != 1) {
+      stop("mode = \"death\" means landscape_births = 0 and crowding_births = 1; use mode = \"rate\".", call. = FALSE)
+    }
+    mode <- "rate"
+  }
+  if (mode == "birth") mode <- "efficiency"
+  if (mode == "efficiency" && (landscape_births != 0 || crowding_births != 1)) {
+    stop("`landscape_births` and `crowding_births` apply to mode = \"rate\" only.", call. = FALSE)
+  }
   need <- c("h0", "a", "hz", "biz", "sigiz", "Pz", "P0", "sig0i", "gamma_i", "D0", "C")
   miss <- setdiff(need, names(par))
   if (length(miss)) stop("`par` is missing: ", paste(miss, collapse = ", "), call. = FALSE)
@@ -242,8 +273,10 @@ eed_model_vital <- function(par, evo_rate = 0.01, mode = c("death", "birth"), de
   if (is.null(Kbar)) Kbar <- mean(Kc)
   par$delta <- delta
   par$Kbar <- Kbar
-  if (mode == "death") {
+  if (mode == "rate") {
     par$rho <- Kmax
+    par$wb <- landscape_births
+    par$phib <- crowding_births
   } else {
     par$rho <- 2 * Kmax
     par$m0 <- (par$rho - Kbar) / Kbar
@@ -275,14 +308,15 @@ eed_model_vital <- function(par, evo_rate = 0.01, mode = c("death", "birth"), de
       comp <- comp + cs * exp(-b3^par$D0) * N[s]
     }
   })
-  tail_expr <- if (mode == "death") {
+  tail_expr <- if (mode == "rate") {
     quote((Ke - comp) / par$Kbar)
   } else {
     quote(par$m0 / (par$rho - Ke) * (par$rho - comp) - par$m0)
   }
-  ## per-capita births plus deaths, for demographic noise (competition acts on births)
-  turn_expr <- if (mode == "death") {
-    quote((2 * par$rho - comp - Ke) / par$Kbar)
+  ## per-capita births plus deaths, each floored at zero, for demographic noise
+  turn_expr <- if (mode == "rate") {
+    quote(pmax((par$rho + par$wb * Ke - par$phib * comp) / par$Kbar, 0) +
+            pmax((par$rho - (1 - par$wb) * Ke + (1 - par$phib) * comp) / par$Kbar, 0))
   } else {
     quote(par$m0 / (par$rho - Ke) * (par$rho - comp) + par$m0)
   }
@@ -293,7 +327,10 @@ eed_model_vital <- function(par, evo_rate = 0.01, mode = c("death", "birth"), de
     f
   }
   eed_model(make_fn(tail_expr), par = par, evo_rate = evo_rate,
-            name = sprintf("nichefillr landscape on %s (delta = %g)", mode, delta),
+            name = if (mode == "rate") {
+              sprintf("nichefillr landscape as a rate (births share %g, crowding on births %g, delta %g)",
+                      landscape_births, crowding_births, delta)
+            } else sprintf("nichefillr landscape on efficiency (delta %g)", delta),
             turnover = make_fn(turn_expr))
 }
 

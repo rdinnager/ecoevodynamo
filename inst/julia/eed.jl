@@ -240,7 +240,7 @@ end
 function run(growth, par, vr, X0, N0, ids0, times, E, U, Z, rate, lineage, jump, daughter_N, thr,
              max_species, alg_name, rtol, atol, stochastic, trait_sd, demog_sd, seed,
              V, checks, check_rate, birth_thr, env_sd, turnover = nothing, trait_N_ref = 0.0,
-             trait_N_floor = 1e-3)
+             trait_N_floor = 1e-3, floor_N = 0.0)
     N0 = asvec(N0)
     X0 = reshape(asvec(X0), length(N0), :)
     d = size(X0, 2)
@@ -262,6 +262,22 @@ function run(growth, par, vr, X0, N0, ids0, times, E, U, Z, rate, lineage, jump,
     cbs = Any[SavingCallback((u, t, integ) -> (copy(u), copy(c.ids)), saved; saveat = times),
               DiscreteCallback((u, t, integ) -> t == c.t_next, integ -> event!(integ, c);
                                save_positions = (false, false))]
+    # abundance floor, tested after every step: species below it are removed at
+    # once (with clade-scope speciation the pending event time is kept; with
+    # lineage scope it is redrawn for the new richness)
+    if floor_N > 0
+        fl = Float64(floor_N)
+        push!(cbs, DiscreteCallback((u, t, integ) -> minimum(abund(u, d)) < fl,
+                                    integ -> begin
+                                        m = cull!(integ, c, fl)
+                                        if m == 0
+                                            terminate!(integ)
+                                        elseif c.lineage
+                                            schedule!(integ, c, m)
+                                        end
+                                    end;
+                                    save_positions = (false, false)))
+    end
     if !c.checks && thr > 0
         push!(cbs, ContinuousCallback((u, t, integ) -> minimum(abund(u, d)) - c.thr,
                                       integ -> extinguish!(integ, c);

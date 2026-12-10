@@ -2,14 +2,16 @@
 % Please edit documentation in R/models_builtin.R
 \name{eed_model_vital}
 \alias{eed_model_vital}
-\title{Landscape acting on birth or death}
+\title{Landscape acting through births, deaths or efficiency}
 \usage{
 eed_model_vital(
   par,
   evo_rate = 0.01,
-  mode = c("death", "birth"),
+  mode = c("rate", "efficiency", "death", "birth"),
   delta = 0,
-  Kbar = NULL
+  Kbar = NULL,
+  landscape_births = 0,
+  crowding_births = 1
 )
 }
 \arguments{
@@ -17,12 +19,19 @@ eed_model_vital(
 
 \item{evo_rate}{Rate of trait evolution.}
 
-\item{mode}{\code{"death"} or \code{"birth"}: which vital rate the landscape acts on.}
+\item{mode}{\code{"rate"} or \code{"efficiency"}, or the aliases \code{"death"} (rate with
+the landscape on deaths) and \code{"birth"} (efficiency). See Details.}
 
 \item{delta}{Amount subtracted from the landscape (sink depth); 0 or more.}
 
 \item{Kbar}{Reference carrying capacity for the time scale; defaults to the
 mean height of the landscape at its peak centres.}
+
+\item{landscape_births}{For \code{mode = "rate"}: the share of the landscape
+acting on births rather than deaths, 0 to 1.}
+
+\item{crowding_births}{For \code{mode = "rate"}: the share of competition acting
+on births (less food) rather than deaths (crowding mortality), 0 to 1.}
 }
 \value{
 An \code{\link[=eed_model]{eed_model()}}.
@@ -42,10 +51,21 @@ Both modes are scaled so that a species alone settles at
 \code{delta > 0} lowers the whole landscape, so valleys where
 \eqn{K(y) < \delta} become sinks (negative growth even when alone).
 \itemize{
-\item \code{mode = "death"}: \eqn{b = 1/\bar K}, \eqn{\rho = K_{max}} and
-\eqn{m(y) = (\rho - K_e(y)) / \bar K}, so \eqn{g = (K_e(y) - S(y)) / \bar K}.
-\item \code{mode = "birth"}: constant death \eqn{m_0 = (\rho - \bar K)/\bar K}, with
-\eqn{\rho = 2 K_{max}} and \eqn{b(y) = m_0 / (\rho - K_e(y))}.
+\item \code{mode = "rate"}: the landscape sets the intrinsic growth rate
+\eqn{r(y) = K_e(y)/\bar K} and competition has a fixed per-capita cost,
+so \eqn{g = (K_e(y) - S(y)) / \bar K}. How this splits into births and
+deaths changes only turnover (and so demographic noise), not growth: with
+\eqn{\beta = K_{max}/\bar K}, \eqn{w} = \code{landscape_births} and
+\eqn{\phi} = \code{crowding_births}, births are
+\eqn{\beta + w r(y) - \phi S/\bar K} and deaths are
+\eqn{\beta - (1 - w) r(y) + (1 - \phi) S/\bar K}. The alias \code{"death"} is
+\code{"rate"} with \eqn{w = 0} and \eqn{\phi = 1}: MacArthur's form
+\eqn{b (\rho - S) - m(y)} with \eqn{b = 1/\bar K} and \eqn{\rho = K_{max}}.
+\item \code{mode = "efficiency"} (alias \code{"birth"}): the landscape acts on conversion
+efficiency \eqn{b(y)}, which scales both births and the cost of
+competition. Death is constant, \eqn{m_0 = (\rho - \bar K)/\bar K}, with
+\eqn{\rho = 2 K_{max}} and \eqn{b(y) = m_0 / (\rho - K_e(y))}; crowding
+acts on births only.
 }
 
 \eqn{\bar K} (\code{Kbar}) sets the time scale: at \eqn{K_e = \bar K} the
@@ -53,9 +73,8 @@ per-capita response to competitors, \eqn{\partial g / \partial S}, equals
 that of the \code{nichefillr} model, \eqn{1/K}. With \code{delta = 0} both modes have
 the same equilibria as \code{\link[=eed_model_nichefillr]{eed_model_nichefillr()}}, and at an ecological
 equilibrium their selection gradients differ from it only by a positive
-factor per species (\eqn{K/\bar K} for death, \eqn{b K} for birth).
+factor per species (\eqn{K/\bar K} for rate, \eqn{b K} for efficiency).
 
 The model carries a \code{turnover} function (per-capita births plus
-deaths, with competition acting on births) for demographic noise; see
-\code{\link[=eed_noise]{eed_noise()}}.
+deaths, each floored at zero) for demographic noise; see \code{\link[=eed_noise]{eed_noise()}}.
 }

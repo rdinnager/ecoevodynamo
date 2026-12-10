@@ -14,7 +14,8 @@ eed_events(
   check_rate = 0.005,
   birth_extinction_N = 1e-04,
   max_events = 10000L,
-  max_species = 200L
+  max_species = 200L,
+  floor_N = 0
 )
 }
 \arguments{
@@ -44,6 +45,9 @@ what it has. Without it, a model in which nothing limits diversity grows
 richness exponentially until the computer runs out of memory (the RTMB
 backend's memory grows with the square of richness). Raise it only if you
 expect a community that large.}
+
+\item{floor_N}{Abundance below which a species is removed at once (0 for
+none; Julia backend only). See Details.}
 }
 \value{
 An object of class \code{eed_events}.
@@ -69,6 +73,12 @@ solver's root finding). With \code{extinction = "checks"}, as in the 2019
 check events occur at rate \code{check_rate} (for the clade) and remove every
 species below \code{extinction_N}; and each speciation event first removes every
 species below \code{birth_extinction_N}.
+\item \strong{Floor} (Julia backend only): with \code{floor_N > 0}, any species whose
+abundance falls below \code{floor_N} is removed at once, tested after every
+solver step, whichever extinction rule is in force. With demographic noise
+on a scale of \code{Omega} individuals per unit abundance, \code{floor_N = 1/Omega}
+removes a species when it falls below one individual, and keeps the
+noise, which grows as \code{sqrt(N)}, away from \code{N = 0}.
 }
 
 Waiting times are redrawn after every event (the process is memoryless, so

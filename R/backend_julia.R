@@ -165,7 +165,8 @@ run_julia <- function(model, state, times, events, streams, noise, method, rtol,
     streams$V, events$extinction == "checks", as.numeric(events$check_rate),
     as.numeric(events$birth_extinction_N), as.numeric(noise$environmental_sd), nm[["turnover"]],
     as.numeric(if (is.null(noise$trait_N_ref)) 0 else noise$trait_N_ref),
-    as.numeric(if (is.null(noise$trait_N_floor)) 1e-3 else noise$trait_N_floor))
+    as.numeric(if (is.null(noise$trait_N_floor)) 1e-3 else noise$trait_N_floor),
+    as.numeric(if (is.null(events$floor_N)) 0 else events$floor_N))
   if (!r$retcode %in% c("Success", "Terminated")) {
     warning("Julia solver returned ", r$retcode, "; returning what was computed.", call. = FALSE)
   }

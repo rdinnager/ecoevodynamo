@@ -19,6 +19,13 @@
 #'   species below `extinction_N`; and each speciation event first removes every
 #'   species below `birth_extinction_N`.
 #'
+#' * **Floor** (Julia backend only): with `floor_N > 0`, any species whose
+#'   abundance falls below `floor_N` is removed at once, tested after every
+#'   solver step, whichever extinction rule is in force. With demographic noise
+#'   on a scale of `Omega` individuals per unit abundance, `floor_N = 1/Omega`
+#'   removes a species when it falls below one individual, and keeps the
+#'   noise, which grows as `sqrt(N)`, away from `N = 0`.
+#'
 #' Waiting times are redrawn after every event (the process is memoryless, so
 #' this is exact for constant rates). When check events are on, speciation and
 #' checks compete: the waiting time uses their total rate and the event type is
@@ -34,6 +41,8 @@
 #' @param check_rate Rate of extinction checks (`extinction = "checks"`).
 #' @param birth_extinction_N Threshold applied at speciation events
 #'   (`extinction = "checks"`).
+#' @param floor_N Abundance below which a species is removed at once (0 for
+#'   none; Julia backend only). See Details.
 #' @param max_events Upper limit on the number of events in one simulation.
 #' @param max_species Upper limit on simultaneous species. A safety limit: if
 #'   richness passes it, the simulation stops early with a warning and returns
@@ -47,10 +56,13 @@ eed_events <- function(speciation_rate = 0, scope = c("lineage", "clade"), jump_
                        daughter_N = 0.005, extinction_N = 1e-3,
                        extinction = c("threshold", "checks"), check_rate = 0.005,
                        birth_extinction_N = 1e-4,
-                       max_events = 10000L, max_species = 200L) {
+                       max_events = 10000L, max_species = 200L, floor_N = 0) {
   scope <- match.arg(scope)
   extinction <- match.arg(extinction)
-  stopifnot(check_rate >= 0, birth_extinction_N >= 0)
+  stopifnot(check_rate >= 0, birth_extinction_N >= 0, floor_N >= 0)
+  if (floor_N >= daughter_N) {
+    stop("`floor_N` must be below `daughter_N`, or new species die at birth.", call. = FALSE)
+  }
   stopifnot(speciation_rate >= 0, all(jump_sd >= 0), daughter_N > 0, extinction_N >= 0,
             max_events >= 1, max_species >= 1)
   if (extinction_N >= daughter_N) {
@@ -60,7 +72,8 @@ eed_events <- function(speciation_rate = 0, scope = c("lineage", "clade"), jump_
                  daughter_N = daughter_N, extinction_N = extinction_N,
                  extinction = extinction, check_rate = check_rate,
                  birth_extinction_N = birth_extinction_N,
-                 max_events = as.integer(max_events), max_species = as.integer(max_species)),
+                 max_events = as.integer(max_events), max_species = as.integer(max_species),
+                 floor_N = floor_N),
             class = "eed_events")
 }
 
