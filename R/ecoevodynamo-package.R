@@ -11,4 +11,5 @@
 #' package tests check that they do.
 #'
 #' @keywords internal
+#' @importFrom ggplot2 .data
 "_PACKAGE"

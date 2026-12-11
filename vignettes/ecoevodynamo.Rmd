@@ -1,0 +1,246 @@
+---
+title: "Getting started: classic models, plots and animations"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting started: classic models, plots and animations}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7, fig.height = 4,
+                      out.width = "100%", dpi = 96)
+has_gifski <- requireNamespace("gifski", quietly = TRUE)
+```
+
+`ecoevodynamo` simulates ecological and evolutionary change together. You write
+one function: the per-capita growth rate of a rare mutant with traits `y` in a
+community of residents with traits `X` and abundances `N`. The package takes
+the selection gradient, the derivative of that growth rate with respect to `y`,
+by automatic differentiation, so you never derive it by hand. Abundances follow
+\(dN_i/dt = N_i\, g(x_i)\) and traits follow
+\(dx_i/dt = V N_i\, \partial g / \partial y |_{y = x_i}\), and speciation and
+extinction events can be added between stretches of these dynamics.
+
+This vignette works through three classic models, each a different kind of
+eco-evolutionary process, and the functions for plotting and animating them:
+
+1. competition along a resource axis, where one species splits into several;
+2. a predator and its prey coevolving along a shared trait (a Red Queen arms
+   race);
+3. a radiation from a single ancestor across a rugged carrying-capacity
+   landscape.
+
+```{r setup}
+library(ecoevodynamo)
+```
+
+All the simulations here use the R-only backend (`backend = "rtmb"`). The Julia
+backend gives the same answers faster, and is needed for stochastic dynamics;
+see `?eed_simulate`.
+
+## Writing a model
+
+A model is a function `growth(y, X, N, par)`. Here is the MacArthur–Levins
+model of competition for a resource continuum: a Gaussian carrying capacity
+\(K(y)\) centred on 0, and competition between two species that falls off as a
+Gaussian function of the distance between their traits.
+
+```{r}
+macarthur <- eed_model(function(y, X, N, par) {
+  K <- exp(-y[, 1]^2 / (2 * par$sigma_K^2))
+  comp <- 0
+  for (s in seq_len(nrow(X))) {
+    comp <- comp + exp(-(y[, 1] - X[s, 1])^2 / (2 * par$sigma_C^2)) * N[s]
+  }
+  par$r * (1 - comp / K)
+}, par = list(sigma_K = 1, sigma_C = 0.4, r = 1), evo_rate = 0.05)
+```
+
+The body is written in a small subset of R (arithmetic, `exp`, `log`, `sum`,
+`for` loops over `seq_len()`, indexing, and parameters read with `par$name`) so
+that both backends can run it; `?eed_model` lists the rules. The same model, in
+any number of traits, is built in as `eed_model_macarthur()`.
+
+## 1. Evolutionary branching under competition
+
+Start one species away from the resource optimum, and let new species arise at
+rate 0.01 (for the clade as a whole), each displaced slightly from its parent.
+
+```{r branching}
+sim1 <- eed_simulate(
+  macarthur,
+  eed_state(X = matrix(-1.5, 1, 1), N = 0.3),
+  times = seq(0, 2000, by = 10),
+  events = eed_events(speciation_rate = 0.01, scope = "clade", jump_sd = 0.05),
+  backend = "rtmb", seed = 2
+)
+sim1
+```
+
+`eed_plot_traits()` draws each species' trait through time, with line width
+proportional to abundance and a thin link from parent to daughter at each
+speciation.
+
+```{r branching-traits}
+eed_plot_traits(sim1)
+```
+
+The first species evolves to the peak of the carrying capacity at 0. Because
+competition is narrower than the resource distribution
+(\(\sigma_C < \sigma_K\)), selection at the peak is disruptive: a daughter that
+arises on either side of its parent has a positive growth rate, and parent and
+daughter then evolve apart. Repeated splits pack the axis with species.
+
+`eed_plot_community()` shows the community at one time. With
+`surface = "fitness"` it adds the invasion fitness: the growth rate a rare
+mutant would have at each trait value against the community at that time
+(right-hand axis; the dashed line is zero). Each species sits where the curve
+touches zero, and evolves up the local slope.
+
+```{r branching-community}
+eed_plot_community(sim1, time = 600, surface = "fitness")
+```
+
+`eed_animate()` writes one such frame per saved time to a GIF or MP4 file.
+The axis ranges, and the scale of the surface, are fixed across frames.
+
+```{r branching-gif, eval = has_gifski}
+eed_animate(sim1, "branching.gif", surface = "fitness", width = 640, height = 400)
+```
+
+```{r, echo = FALSE, eval = has_gifski}
+knitr::include_graphics("branching.gif")
+```
+
+## 2. A Red Queen: predator and prey coevolving
+
+`eed_model_red_queen()` places prey and predators on one trait axis. A predator
+attacks prey at a rate that is highest when their traits match, so selection
+moves predator traits toward the prey and prey traits away from the predators.
+Prey pay for moving away from 0, where their carrying capacity is highest.
+
+Each species also carries a second trait, its guild (0 for prey, 1 for
+predators), which does not evolve. Start with one prey and one predator:
+
+```{r red-queen}
+rq <- eed_model_red_queen()
+start <- eed_state(X = rbind(c(0.2, 0),    # prey
+                             c(0.0, 1)),   # predator
+                   N = c(0.8, 0.05))
+sim2 <- eed_simulate(rq, start, times = seq(0, 1000, by = 4), backend = "rtmb")
+```
+
+To colour species by guild, `colour_by` takes a function of each species' first
+saved row:
+
+```{r red-queen-traits}
+guild <- function(s) ifelse(s$x2 == 1, "predator", "prey")
+eed_plot_traits(sim2, colour_by = guild) + ggplot2::labs(colour = NULL, y = "Shared trait")
+```
+
+The predator's trait follows the prey's, and the prey's trait moves away, until
+the cost of an extreme trait turns the prey back; the predator follows it back
+across the axis, and the cycle repeats with a fixed period. This evolutionary
+cycling was described for a related model by Dieckmann, Marrow & Law (1995).
+
+The animation shows two invasion fitness curves, one for a prey mutant and one
+for a predator mutant. Each row of `fixed` gives the value of the trait that is
+not plotted (here the guild) for one curve, and its `label` column names it.
+Because an animation cannot be relabelled after it is written, `labs` passes
+labels to every frame.
+
+```{r red-queen-gif, eval = has_gifski}
+eed_animate(sim2, "red-queen.gif", surface = "fitness", colour_by = guild,
+            fixed = data.frame(x2 = c(0, 1), label = c("prey mutant", "predator mutant")),
+            labs = list(colour = NULL, linetype = NULL, x = "Shared trait"),
+            every = 2, width = 640, height = 400)
+```
+
+```{r, echo = FALSE, eval = has_gifski}
+knitr::include_graphics("red-queen.gif")
+```
+
+With speciation, prey can escape the cycle by splitting into lineages on both
+sides of the predator, and the predators diversify in turn:
+
+```{r red-queen-speciation}
+sim3 <- eed_simulate(rq, start, times = seq(0, 3000, by = 10),
+                     events = eed_events(speciation_rate = 0.01, scope = "clade",
+                                         jump_sd = c(0.05, 0)),  # guild is inherited
+                     backend = "rtmb", seed = 1)
+sim3
+eed_plot_traits(sim3, colour_by = guild) + ggplot2::labs(colour = NULL, y = "Shared trait")
+```
+
+## 3. A radiation across a rugged landscape
+
+`eed_model_landscape()` is a competition model whose carrying capacity is a
+landscape of peaks in two (or more) trait dimensions. `eed_random_landscape()`
+places the peaks at random, and `eed_landscape_K()` returns the carrying
+capacity as a function, for drawing the landscape behind the community.
+
+```{r landscape}
+set.seed(5)
+land <- eed_random_landscape(n_peaks = 15, d = 2, extent = 2.5)
+sim4 <- eed_simulate(
+  eed_model_landscape(land, evo_rate = 0.05),
+  eed_state(X = matrix(c(0, 0), 1, 2), N = 0.1),
+  times = seq(0, 3000, by = 15),
+  events = eed_events(speciation_rate = 0.02, scope = "clade", jump_sd = 0.15),
+  backend = "rtmb", seed = 5
+)
+sim4
+```
+
+With two traits, `eed_plot_community()` draws species as points in the trait
+plane, sized by abundance:
+
+```{r landscape-community, fig.height = 5.5}
+lim <- list(c(-3, 3), c(-3, 3))
+eed_plot_community(sim4, traits = 1:2, surface = eed_landscape_K(land), limits = lim)
+```
+
+Species occupy the peaks near the ancestor's starting point; peaks further away
+remain empty within this run, because reaching them requires crossing a valley
+of low carrying capacity. In the animation, each species leaves a fading trail
+of its recent path:
+
+```{r landscape-gif, eval = has_gifski}
+eed_animate(sim4, "landscape.gif", traits = 1:2, surface = eed_landscape_K(land),
+            limits = lim, width = 560, height = 480)
+```
+
+```{r, echo = FALSE, eval = has_gifski}
+knitr::include_graphics("landscape.gif")
+```
+
+Speciation and extinction events define a phylogeny. `eed_tree()` returns it as
+an `ape::phylo`, and `eed_plot_tree()` draws it; abundances and richness
+through time come from `eed_plot_abundance()` and `eed_plot_richness()`.
+
+```{r landscape-tree, eval = requireNamespace("ape", quietly = TRUE), fig.height = 5}
+eed_plot_tree(sim4)
+```
+
+```{r landscape-richness}
+eed_plot_richness(sim4)
+```
+
+## Where to go next
+
+* `?eed_events`: speciation and extinction rules.
+* `?eed_noise` and `?eed_simulate`: stochastic dynamics (trait drift and
+  demographic noise) with the Julia backend, and how to choose and check a
+  solver for them.
+* `?eed_model_vital`: models in which the landscape acts on births, on deaths,
+  or on both.
+
+## References
+
+Dieckmann, U., & Doebeli, M. (1999). On the origin of species by sympatric
+speciation. *Nature*, 400, 354–357.
+
+Dieckmann, U., Marrow, P., & Law, R. (1995). Evolutionary cycling in
+predator–prey interactions: population dynamics and the Red Queen. *Journal of
+Theoretical Biology*, 176, 91–102.

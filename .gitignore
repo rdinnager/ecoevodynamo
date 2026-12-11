@@ -5,3 +5,8 @@
 inst/doc
 docs
 reference
+vignettes/*.gif
+vignettes/*.mp4
+vignettes/*.html
+vignettes/*.R
+*.gif

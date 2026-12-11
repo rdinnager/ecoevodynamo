@@ -22,13 +22,23 @@ RoxygenNote: 7.3.3
 Imports:
     RTMB,
     deSolve,
+    ggplot2,
+    graphics,
     stats,
+    tools,
     utils
 Suggests:
     JuliaConnectoR,
     ape,
+    av,
+    cubature,
+    gifski,
+    knitr,
+    patchwork,
+    rmarkdown,
     testthat (>= 3.0.0),
     spelling
+VignetteBuilder: knitr
 Config/testthat/edition: 3
-Language: en-US
+Language: en-GB
 URL: https://rdinnager.github.io/ecoevodynamo
