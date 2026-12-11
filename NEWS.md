@@ -2,6 +2,15 @@
 
 ## Models and simulation
 
+* `eed_model()` takes the ecological dynamics in either of two forms. In the
+  community form, `growth(X, N, par)` gives each species' per-capita growth
+  rate, and the fitness of an individual is derived from it as the growth rate
+  of a variant with abundance 0 (with checks that the model allows this). In
+  the individual form, `growth(y, X, N, par)` gives it directly.
+* `eed_model(evolution = )` chooses whether the rate of evolution is
+  proportional to abundance (`"mutation_limited"`, the default, as in the
+  canonical equation of adaptive dynamics) or not (`"standing_variation"`, as
+  in quantitative-genetic models).
 * Two backends behind one interface: `"rtmb"` (R only: RTMB automatic
   differentiation with deSolve) and `"julia"` (DifferentialEquations.jl via
   JuliaConnectoR), tested against each other and against a finite-difference

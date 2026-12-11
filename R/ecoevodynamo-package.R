@@ -1,8 +1,8 @@
 #' ecoevodynamo: eco-evolutionary dynamics from ecological equations
 #'
-#' Write the ecological model (the per-capita growth rate of a rare mutant in a
-#' resident community) and ecoevodynamo derives the selection gradient by
-#' automatic differentiation, integrates ecological and evolutionary change
+#' Write the ecological model (each species' per-capita growth rate given the
+#' community's traits and abundances) and ecoevodynamo derives the selection
+#' gradient by automatic differentiation, integrates ecological and evolutionary change
 #' together, and adds speciation and extinction.
 #'
 #' Two backends share one interface: `"rtmb"` (R only, via RTMB and deSolve)

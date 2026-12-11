@@ -14,13 +14,18 @@ has_gifski <- requireNamespace("gifski", quietly = TRUE)
 ```
 
 `ecoevodynamo` simulates ecological and evolutionary change together. You write
-one function: the per-capita growth rate of a rare mutant with traits `y` in a
-community of residents with traits `X` and abundances `N`. The package takes
-the selection gradient, the derivative of that growth rate with respect to `y`,
-by automatic differentiation, so you never derive it by hand. Abundances follow
-\(dN_i/dt = N_i\, g(x_i)\) and traits follow
-\(dx_i/dt = V N_i\, \partial g / \partial y |_{y = x_i}\), and speciation and
-extinction events can be added between stretches of these dynamics.
+the ecological dynamics: each species' per-capita growth rate given the
+community's traits `X` and abundances `N`. Write \(g(y; X, N)\) for the
+per-capita growth rate of an individual with traits \(y\) in that community;
+the package obtains it from your dynamics as the growth rate of a variant with
+abundance 0. Abundances follow \(dN_i/dt = N_i\, g(x_i; X, N)\), and traits
+follow the selection gradient,
+\(dx_i/dt = V N_i\, \partial g / \partial y |_{y = x_i}\), the derivative
+with respect to the individual's own traits with the community held fixed. The
+package takes it by automatic differentiation, so you never derive it by hand.
+Nothing assumes an ecological equilibrium: both equations use the community as
+it is at each moment. Speciation and extinction events can be added between
+stretches of these dynamics.
 
 This vignette works through three classic models, each a different kind of
 eco-evolutionary process, and the functions for plotting and animating them:
@@ -41,21 +46,33 @@ see `?eed_simulate`.
 
 ## Writing a model
 
-A model is a function `growth(y, X, N, par)`. Here is the MacArthur–Levins
-model of competition for a resource continuum: a Gaussian carrying capacity
-\(K(y)\) centred on 0, and competition between two species that falls off as a
-Gaussian function of the distance between their traits.
+A model is a function `growth(X, N, par)` returning each species' per-capita
+growth rate. Here is the MacArthur–Levins model of competition for a resource
+continuum: a Gaussian carrying capacity \(K(x)\) centred on 0, and competition
+between two species that falls off as a Gaussian function of the distance
+between their traits.
 
 ```{r}
-macarthur <- eed_model(function(y, X, N, par) {
-  K <- exp(-y[, 1]^2 / (2 * par$sigma_K^2))
+macarthur <- eed_model(function(X, N, par) {
+  K <- exp(-X[, 1]^2 / (2 * par$sigma_K^2))
   comp <- 0
   for (s in seq_len(nrow(X))) {
-    comp <- comp + exp(-(y[, 1] - X[s, 1])^2 / (2 * par$sigma_C^2)) * N[s]
+    comp <- comp + exp(-(X[, 1] - X[s, 1])^2 / (2 * par$sigma_C^2)) * N[s]
   }
   par$r * (1 - comp / K)
 }, par = list(sigma_K = 1, sigma_C = 0.4, r = 1), evo_rate = 0.05)
 ```
+
+The package obtains the fitness of an individual with traits \(y\) by adding a
+species with traits \(y\) and abundance 0 and reading its growth rate. That
+works when every species' effect on the others is weighted by its abundance, as
+here; `eed_simulate()` checks it. A model can instead give the individual's
+growth rate directly, as `function(y, X, N, par)`, with `y` the individuals'
+traits (one row per species). That form is faster, and it is needed when a
+species' interaction with itself is not determined by its traits alone, for
+example a separate intraspecific competition coefficient. Both forms are
+described in `?eed_model`, along with the `evolution` argument, which sets
+whether the rate of evolution scales with abundance.
 
 The body is written in a small subset of R (arithmetic, `exp`, `log`, `sum`,
 `for` loops over `seq_len()`, indexing, and parameters read with `par$name`) so
@@ -93,8 +110,8 @@ arises on either side of its parent has a positive growth rate, and parent and
 daughter then evolve apart. Repeated splits pack the axis with species.
 
 `eed_plot_community()` shows the community at one time. With
-`surface = "fitness"` it adds the invasion fitness: the growth rate a rare
-mutant would have at each trait value against the community at that time
+`surface = "fitness"` it adds \(g(y; X, N)\): the growth rate a rare
+variant would have at each trait value against the community at that time
 (right-hand axis; the dashed line is zero). Each species sits where the curve
 touches zero, and evolves up the local slope.
 

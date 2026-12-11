@@ -51,9 +51,9 @@ plane of two traits, sized by abundance. Behind them is an optional surface:
 }
 \details{
 \itemize{
-\item \code{"fitness"}: the invasion fitness of a rare mutant, the model's growth
-rate \eqn{g(y; X, N)} at each trait value \code{y} against the community at
-that time. Species climb this surface (the selection gradient is its
+\item \code{"fitness"}: the invasion fitness, the per-capita growth rate
+\eqn{g(y; X, N)} a rare variant would have at each trait value \code{y}
+against the community at that time (not at an equilibrium). Species climb this surface (the selection gradient is its
 slope at each species), and it moves as the community changes. With one
 trait it is drawn as a curve on its own axis (right), with a dashed line at
 zero: mutants above the line can invade.

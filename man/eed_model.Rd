@@ -4,51 +4,86 @@
 \alias{eed_model}
 \title{Define an eco-evolutionary model}
 \usage{
-eed_model(growth, par = list(), evo_rate = 0.01, name = NULL, turnover = NULL)
+eed_model(
+  growth,
+  par = list(),
+  evo_rate = 0.01,
+  name = NULL,
+  turnover = NULL,
+  evolution = c("mutation_limited", "standing_variation")
+)
 }
 \arguments{
-\item{growth}{Function \verb{function(y, X, N, par)}; see Details.}
+\item{growth}{Function \verb{function(X, N, par)} or \verb{function(y, X, N, par)};
+see the sections below.}
 
 \item{par}{Named list of parameters (numeric scalars, vectors or matrices).}
 
-\item{evo_rate}{Rate of trait evolution (the additive genetic variance
-\eqn{V_g}): a scalar, or one value per trait. Trait \code{k} of species \code{r}
-changes at rate \code{evo_rate[k] * N[r] * dg/dy_k}.}
+\item{evo_rate}{Rate of trait evolution: a scalar, or one value per trait.
+See "Rate of evolution".}
 
 \item{name}{Optional label.}
 
-\item{turnover}{Optional function \verb{function(y, X, N, par)}, written under the
-same rules as \code{growth}, giving each species' per-capita births plus
+\item{turnover}{Optional function in the same form as \code{growth} (community or
+individual), written under the same rules, giving each species' per-capita births plus
 deaths. With it, demographic noise (see \code{\link[=eed_noise]{eed_noise()}}) has variance
 proportional to turnover times \code{N}, as in a birth–death process; without
 it, turnover is taken as 1.}
+
+\item{evolution}{\code{"mutation_limited"} or \code{"standing_variation"}; see "Rate of
+evolution".}
 }
 \value{
 An object of class \code{eed_model}.
 }
 \description{
-The model is a single function giving the per-capita growth rate of a rare
-mutant with trait vector \code{y}, in a resident community with trait matrix \code{X}
-and abundances \code{N}. Trait evolution follows the selection gradient
-\eqn{\partial g / \partial y} evaluated at each resident's own traits, which
-every backend computes by automatic differentiation: you never write a
-derivative.
+A model is the ecological dynamics: the per-capita growth rate of each
+species, \eqn{\dot N_i / N_i}, as a function of the community's traits and
+abundances at the current time (no equilibrium is assumed). Trait evolution
+follows the selection gradient: the derivative of the per-capita growth rate
+of an individual with respect to its own traits, with the rest of the
+community (its own species included) held fixed. Every backend computes it by
+automatic differentiation: you never write a derivative.
 }
-\section{Writing \code{growth}}{
+\section{Two ways to write \code{growth}}{
 
-\code{growth(y, X, N, par)} receives
-\itemize{
-\item \code{y}: a matrix of mutant traits, one row per mutant;
-\item \code{X}: the residents' trait matrix (\code{m} rows, one column per trait);
-\item \code{N}: the residents' abundances (length \code{m});
-\item \code{par}: the list given as \code{par} here.
+\strong{Community form}, \code{growth(X, N, par)}: the ecological dynamics as you would
+write them for a community model. It receives the trait matrix \code{X} (one row
+per species, one column per trait), the abundances \code{N} and \code{par}, and returns
+one per-capita growth rate per species. The package derives the fitness of an
+individual with traits \code{y} from it, as the per-capita growth rate of an
+extra species with traits \code{y} and abundance 0: a variant too rare to change
+its environment. This requires that a species affects the others only
+through terms weighted by its abundance, so that a species with \code{N = 0} has
+no effect, and that the model has no terms for a species' interaction with
+itself other than those that follow from its traits; \code{\link[=eed_simulate]{eed_simulate()}}
+checks both on the initial community. Evaluating the extra species doubles
+the size of the community the function sees, so this form is slower than the
+individual form (about four times, for pairwise interactions).
+
+\strong{Individual form}, \code{growth(y, X, N, par)}: the per-capita growth rate of
+individuals with traits \code{y} (a matrix, one row per individual) in the
+community \code{X}, \code{N}. Evaluated at \code{y = X} it is each species' per-capita
+growth rate. It must return one value per row of \code{y}, and row \code{i} of the
+result may depend only on row \code{i} of \code{y}. Row \code{i} of \code{y} belongs to species
+\code{i}, so a model may treat a species' interaction with itself specially, using
+an indicator such as \code{(seq_len(nrow(y)) == s)}. Use this form for such
+models, and when speed matters.
 }
 
-It must return a vector with one growth rate per row of \code{y}, and row \code{i} of
-the result may depend only on row \code{i} of \code{y} (each mutant is evaluated
-against the same resident community). Row \code{i} of \code{y} is a mutant of
-resident species \code{i}, so a model may treat a species' competition with
-itself differently, using an indicator such as \code{(seq_len(nrow(y)) == s)}.
+\section{Rate of evolution}{
+
+With \code{evolution = "mutation_limited"} (the default), trait \code{k} of species \code{r}
+changes at rate \code{evo_rate[k] * N[r] * dg/dy_k}, as in the canonical equation
+of adaptive dynamics (Dieckmann & Law 1996): new variants arise in proportion
+to population size, so abundant species evolve faster. With
+\code{evolution = "standing_variation"} it changes at rate \code{evo_rate[k] * dg/dy_k},
+as in quantitative-genetic models (Lande 1976; Iwasa et al. 1991), where
+\code{evo_rate} is the additive genetic variance and does not depend on abundance.
+Both are approximations for a trait distribution within each species that is
+narrow and unimodal; where selection is disruptive (see
+\code{\link[=eed_rate_branching]{eed_rate_branching()}}) that assumption fails, which is where speciation
+events come in.
 
 The body is restricted to a subset of R that every backend supports:
 assignment with \verb{<-}; arithmetic (\verb{+ - * / ^}); \code{exp}, \code{log}, \code{sqrt}, \code{abs};
@@ -60,7 +95,19 @@ Avoid \code{if} on values that depend on \code{y}, \code{X} or \code{N}.
 }
 
 \examples{
-mod <- eed_model(function(y, X, N, par) {
+## community form: the ecological dynamics
+mod <- eed_model(function(X, N, par) {
+  K <- exp(-(X[, 1]^2) / par$width)
+  comp <- 0
+  for (s in seq_len(nrow(X))) {
+    comp <- comp + exp(-(X[, 1] - X[s, 1])^2 / par$gamma) * N[s]
+  }
+  1 - comp / K
+}, par = list(width = 4, gamma = 0.5))
+mod
+
+## individual form: the same model, giving the growth of individuals y
+mod2 <- eed_model(function(y, X, N, par) {
   K <- exp(-(y[, 1]^2) / par$width)
   comp <- 0
   for (s in seq_len(nrow(X))) {
@@ -68,5 +115,16 @@ mod <- eed_model(function(y, X, N, par) {
   }
   1 - comp / K
 }, par = list(width = 4, gamma = 0.5))
-mod
+mod2
+}
+\references{
+Dieckmann, U., & Law, R. (1996). The dynamical theory of coevolution: a
+derivation from stochastic ecological processes. \emph{Journal of Mathematical
+Biology}, 34, 579–612.
+
+Iwasa, Y., Pomiankowski, A., & Nee, S. (1991). The evolution of costly mate
+preferences II. The "handicap" principle. \emph{Evolution}, 45, 1431–1442.
+
+Lande, R. (1976). Natural selection and random genetic drift in phenotypic
+evolution. \emph{Evolution}, 30, 314–334.
 }

@@ -24,7 +24,7 @@ rtmb_rhs_tape <- function(model, m, d, y0) {
     xs <- st[seq_len(nd)]; N <- st[nd + seq_len(m)]
     G <- J(c(xs, xs, N))[seq_len(nd)]
     g <- growth(RTMB::matrix(xs, m, d), RTMB::matrix(xs, m, d), N, par)
-    c(vr * rep(N, d) * G, N * g)
+    c(vr * (if (evo_N(model)) rep(N, d) else 1) * G, N * g)
   }
   tape <- RTMB::MakeTape(rhs, y0)
   tape$simplify()

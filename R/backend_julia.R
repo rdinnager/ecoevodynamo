@@ -81,8 +81,9 @@ jl_literal <- function(v) {
 ## distinct model); returns the Julia names.
 julia_define <- function(model) {
   julia_init()
-  key <- paste(c(deparse(model$growth), deparse(model$turnover), deparse(model$par, control = "digits17")),
-               collapse = "\n")
+  key <- paste(c(model$form %||% "individual", deparse(model$dynamics %||% model$growth),
+                 deparse(model$turnover_dynamics %||% model$turnover),
+                 deparse(model$par, control = "digits17")), collapse = "\n")
   hit <- match(key, .jl$keys)
   if (!is.na(hit)) return(.jl$names[[hit]])
   .jl$n <- .jl$n + 1L
@@ -93,8 +94,18 @@ julia_define <- function(model) {
                               vapply(model$par, jl_literal, "")), collapse = ", "), ",)")
   } else "NamedTuple()"
   tname <- if (is.null(model$turnover)) "" else sprintf("eed_turnover_%d", .jl$n)
-  src <- paste0("const ", pname, " = ", par_src, "\n", eed_translate_julia(model, gname),
-                if (nzchar(tname)) paste0("\n", eed_translate_julia(model$turnover, tname)), "\nnothing")
+  if (identical(model$form, "community")) {
+    ## translate the community dynamics, then wrap them in Julia
+    src <- paste0("const ", pname, " = ", par_src, "\n",
+                  eed_translate_julia(model$dynamics, paste0(gname, "_dyn")), "\n",
+                  "const ", gname, " = EED.as_individual(", gname, "_dyn)",
+                  if (nzchar(tname)) paste0("\n", eed_translate_julia(model$turnover_dynamics, paste0(tname, "_dyn")),
+                                            "\nconst ", tname, " = EED.as_individual(", tname, "_dyn)"),
+                  "\nnothing")
+  } else {
+    src <- paste0("const ", pname, " = ", par_src, "\n", eed_translate_julia(model, gname),
+                  if (nzchar(tname)) paste0("\n", eed_translate_julia(model$turnover, tname)), "\nnothing")
+  }
   JuliaConnectoR::juliaEval(src)
   out <- c(growth = gname, par = pname, turnover = tname)
   .jl$keys <- c(.jl$keys, key)
@@ -136,7 +147,8 @@ julia_rhs <- function(model, X, N) {
   nm <- julia_define(model)
   d <- ncol(X)
   r <- JuliaConnectoR::juliaCall("EED.rhs_named", nm[["growth"]], nm[["par"]],
-                                 as.numeric(rep_len(model$evo_rate, d)), X, as.numeric(N))
+                                 as.numeric(rep_len(model$evo_rate, d)), X, as.numeric(N),
+                                 evo_N(model))
   list(dX = matrix(as.numeric(r$dX), nrow(X), d), dN = as.numeric(r$dN))
 }
 
@@ -202,7 +214,8 @@ run_julia <- function(model, state, times, events, streams, noise, method, rtol,
     as.numeric(if (is.null(noise$trait_N_floor)) 1e-3 else noise$trait_N_floor),
     as.numeric(if (is.null(events$floor_N)) 0 else events$floor_N), as.numeric(dt),
     hz_on, rn[["spec"]], rn[["ext"]], rn[["par"]], as.numeric(events$extinction_rate %||% 0),
-    identical(events$placement, "split"), as.numeric(events$split_N %||% 0.5), hz$needH %||% FALSE)
+    identical(events$placement, "split"), as.numeric(events$split_N %||% 0.5), hz$needH %||% FALSE,
+    evo_N(model))
   if (!r$retcode %in% c("Success", "Terminated")) {
     warning("Julia solver returned ", r$retcode, "; returning what was computed.", call. = FALSE)
   }

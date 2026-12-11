@@ -16,7 +16,7 @@
 #' @return A character string of Julia source (invisibly printed with `cat`).
 #' @export
 eed_translate_julia <- function(model, name = "eed_growth") {
-  fn <- if (inherits(model, "eed_model")) model$growth else model
+  fn <- if (inherits(model, "eed_model")) model$dynamics %||% model$growth else model
   if (!is.function(fn)) stop("Need an eed_model or a function.", call. = FALSE)
   args <- names(formals(fn))
   body_expr <- body(fn)

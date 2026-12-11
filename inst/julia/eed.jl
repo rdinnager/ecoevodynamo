@@ -116,7 +116,7 @@ function rhs!(du, u, p, t)
     D = reshape(du, d + 1, m)
     @inbounds for i in 1:m
         for k in 1:d
-            D[k, i] = p.vr[k] * N[i] * G[i, k]
+            D[k, i] = p.vr[k] * (p.evoN ? N[i] : 1.0) * G[i, k]
         end
         D[d+1, i] = N[i] * g0[i]
     end
@@ -492,6 +492,16 @@ function remove_one!(integ, c::Ctx, r)
     nothing
 end
 
+# Individual form of a community-form function f(X, N, par): the growth of
+# individuals with traits y is that of extra species with traits y and
+# abundance 0.
+function as_individual(f)
+    (y, X, N, par) -> begin
+        m = size(X, 1)
+        f(vcat(X, y), vcat(N, zeros(eltype(N), size(y, 1))), par)[m+1:end]
+    end
+end
+
 const ALGS = Dict(
     "Tsit5" => () -> Tsit5(), "Rodas5P" => () -> Rodas5P(), "KenCarp4" => () -> KenCarp4(),
     "SOSRI" => () -> SOSRI(), "SKenCarp" => () -> SKenCarp(), "LambaEM" => () -> LambaEM(),
@@ -513,14 +523,14 @@ function run(growth, par, vr, X0, N0, ids0, times, E, U, Z, rate, lineage, jump,
              V, checks, check_rate, birth_thr, env_sd, turnover = nothing, trait_N_ref = 0.0,
              trait_N_floor = 1e-3, floor_N = 0.0, dt = 0.0, hz_on = false, spec_fn = nothing,
              ext_fn = nothing, rpar = NamedTuple(), ext_rate = 0.0, split = false, split_N = 0.5,
-             needH = false)
+             needH = false, evo_N = true)
     N0 = asvec(N0)
     X0 = reshape(asvec(X0), length(N0), :)
     d = size(X0, 2)
     times = asvec(times)
     # FellerSplit and Establish handle demographic noise themselves, outside the SDE
     mode = alg_name == "FellerSplit" ? :split : alg_name == "Establish" ? :establish : :sde
-    p = (growth = growth, par = par, vr = asvec(vr), d = d, mode = mode,
+    p = (growth = growth, par = par, vr = asvec(vr), evoN = Bool(evo_N), d = d, mode = mode,
          trait_sd = asvec(trait_sd), demog_sd = mode == :sde ? Float64(demog_sd) : 0.0,
          demog_est = Float64(demog_sd), env_sd = Float64(env_sd),
          turnover = turnover, trait_N_ref = Float64(trait_N_ref), trait_N_floor = Float64(trait_N_floor))
@@ -625,12 +635,12 @@ function run_named(gname, pname, args...)
     run(getfield(Main, Symbol(gname)), getfield(Main, Symbol(pname)), a...)
 end
 
-function rhs_named(gname, pname, vr, X, N)
+function rhs_named(gname, pname, vr, X, N, evo_N = true)
     N = asvec(N)
     X = reshape(asvec(X), length(N), :)
     d = size(X, 2)
     p = (growth = getfield(Main, Symbol(gname)), par = getfield(Main, Symbol(pname)),
-         vr = asvec(vr), d = d)
+         vr = asvec(vr), evoN = Bool(evo_N), d = d)
     u = toblock(X, N)
     du = similar(u)
     rhs!(du, u, p, 0.0)
