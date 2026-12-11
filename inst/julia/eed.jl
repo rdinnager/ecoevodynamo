@@ -9,11 +9,12 @@
 module EED
 
 using OrdinaryDiffEq, OrdinaryDiffEqTsit5, OrdinaryDiffEqRosenbrock, OrdinaryDiffEqSDIRK
-using StochasticDiffEq, DiffEqCallbacks, ForwardDiff, Random, Distributions
+using StochasticDiffEq, DiffEqCallbacks, ForwardDiff, Random, Distributions, LinearAlgebra
 
 const SciMLBase = OrdinaryDiffEq.SciMLBase
 
 struct EEDTag end
+struct HessTag end
 
 # JuliaConnectoR passes length-1 R vectors as scalars.
 asvec(x::Number) = [Float64(x)]
@@ -45,6 +46,64 @@ function selection(growth, X::AbstractMatrix{T}, N, par) where {T}
         end
     end
     G, g0
+end
+
+# Selection gradient at mutant traits Y0 (which may carry outer dual numbers)
+# against residents X: G[i, k] = dg_i/dy_ik at y = Y0[i, :].
+function grad_y(growth, Y0::AbstractMatrix{S}, X, N, par) where {S}
+    m, d = size(Y0)
+    TG = typeof(ForwardDiff.Tag(EEDTag(), S))
+    Y = Matrix{ForwardDiff.Dual{TG,S,d}}(undef, m, d)
+    for k in 1:d, i in 1:m
+        Y[i, k] = ForwardDiff.Dual{TG,S,d}(Y0[i, k], ForwardDiff.Partials{d,S}(ntuple(j -> j == k ? one(S) : zero(S), d)))
+    end
+    g = growth(Y, X, N, par)
+    G = zeros(S, m, d)
+    for i in 1:m
+        gi = g isa AbstractArray ? g[i] : g
+        if gi isa ForwardDiff.Dual{TG}
+            for k in 1:d
+                G[i, k] = ForwardDiff.partials(gi, k)
+            end
+        end
+    end
+    G
+end
+
+# Selection gradient G (m x d) and, if needH, each species' Hessian of
+# invasion fitness at its own traits, H[i, :, :] (by nested dual numbers: one
+# pass per trait direction, all species at once, since growth is row-separable).
+function grad_hess(growth, X, N, par, needH)
+    m, d = size(X)
+    if !needH
+        G, _ = selection(growth, X, N, par)
+        return G, nothing
+    end
+    TO = typeof(ForwardDiff.Tag(HessTag(), Float64))
+    G = zeros(m, d)
+    H = zeros(m, d, d)
+    for l in 1:d
+        Y0 = [ForwardDiff.Dual{TO,Float64,1}(X[i, k], ForwardDiff.Partials{1,Float64}((k == l ? 1.0 : 0.0,)))
+              for i in 1:m, k in 1:d]
+        Gd = grad_y(growth, Y0, X, N, par)
+        for i in 1:m, k in 1:d
+            H[i, k, l] = ForwardDiff.partials(Gd[i, k], 1)
+            l == 1 && (G[i, k] = ForwardDiff.value(Gd[i, k]))
+        end
+    end
+    G, H
+end
+
+# Largest eigenvalue of species i's symmetrised Hessian and its eigenvector,
+# signed so that its largest-magnitude component is positive (as in R).
+function top_curv(H, i, d)
+    d == 1 && return H[i, 1, 1], [1.0]
+    A = Symmetric((H[i, :, :] + permutedims(H[i, :, :])) / 2)
+    e = eigen(A)
+    v = e.vectors[:, end]
+    j = argmax(abs.(v))
+    v[j] < 0 && (v = -v)
+    e.values[end], v
 end
 
 function rhs!(du, u, p, t)
@@ -108,6 +167,7 @@ end
 # c = 2 / (sigma^2 h). It keeps the mean, never goes negative, and reaches 0
 # exactly (then the species is removed).
 function feller!(integ, c)
+    c.hazard && flush!(integ, c)
     p = integ.p
     h = integ.t - integ.tprev
     h > 0 || return nothing
@@ -185,6 +245,14 @@ mutable struct Ctx
     birth_thr::Float64
     V::Vector{Float64}    # event-type uniforms
     next_spec::Bool
+    hazard::Bool          # state-dependent rates (accumulated hazard)
+    hz::Any               # rate functions and constants
+    hz_acc::Float64       # hazard accumulated since the last event, up to hz_t
+    hz_t::Float64
+    hz_target::Float64    # threshold for the next event (a unit exponential)
+    split::Bool           # split placement
+    split_N::Float64
+    hz_cache::Tuple{Float64,Float64,Float64}  # (a, b, integral) of the last quadrature
 end
 
 nspecies(u, d) = length(u) ÷ (d + 1)
@@ -206,6 +274,7 @@ function draw_wait!(c::Ctx, m)
 end
 
 function schedule!(integ, c::Ctx, m)
+    c.hazard && return nothing
     c.t_next = integ.t + draw_wait!(c, m)
     c.t_next < c.tmax && add_tstop!(integ, c.t_next)
     nothing
@@ -244,22 +313,42 @@ function event!(integ, c::Ctx)
 end
 
 function speciate!(integ, c::Ctx)
-    d = c.d
-    u = integ.u
-    m = nspecies(u, d)
+    m = nspecies(integ.u, c.d)
     p = min(m, max(1, ceil(Int, c.U[c.k_s] * m)))
+    place!(integ, c, p, nothing)
+end
+
+# Add a daughter of species p: a jump from the parent (placement "jump"), or a
+# split of the parent along its most disruptive direction (placement "split",
+# which needs the Hessians H).
+function place!(integ, c::Ctx, p, H)
+    d = c.d
+    m = nspecies(integ.u, d)
     o = (p - 1) * (d + 1)
-    child = [u[o+k] + c.jump[k] * c.Z[c.k_s, k] for k in 1:d]
+    if c.split
+        x = integ.u[o+1:o+d]
+        _, v = top_curv(H, p, d)
+        sgn = c.Z[c.k_s, 1] < 0 ? -1.0 : 1.0
+        off = (sgn * c.jump[1]) .* v
+        child = x .+ off
+        integ.u[o+1:o+d] .= x .- off
+        Np = integ.u[o+d+1]
+        Nd = c.split_N * Np
+        integ.u[o+d+1] = Np - Nd
+    else
+        child = [integ.u[o+k] + c.jump[k] * c.Z[c.k_s, k] for k in 1:d]
+        Nd = c.daughter_N
+    end
     c.k_s += 1
-    resize!(integ, length(u) + d + 1)
+    resize!(integ, length(integ.u) + d + 1)
     integ.u[end-d:end-1] .= child
-    integ.u[end] = c.daughter_N
+    integ.u[end] = Nd
     newid = c.next_id
     c.next_id += 1
     push!(c.ids, newid)
     push!(c.log_t, integ.t); push!(c.log_ev, "speciation"); push!(c.log_id, newid); push!(c.log_parent, c.ids[p])
     SciMLBase.u_modified!(integ, true)
-    if integ.p.mode == :establish && integ.p.demog_est > 0 && !establishes(integ)
+    if integ.p.mode == :establish && !c.split && integ.p.demog_est > 0 && !establishes(integ)
         # lost to drift at once: logged as an extinction at the same time
         push!(c.log_t, integ.t); push!(c.log_ev, "extinction"); push!(c.log_id, newid); push!(c.log_parent, -1)
         pop!(c.ids)
@@ -278,6 +367,7 @@ function speciate!(integ, c::Ctx)
 end
 
 function extinguish!(integ, c::Ctx)
+    c.hazard && flush!(integ, c)
     d = c.d
     N = abund(integ.u, d)
     dead = findall(<=(c.thr * (1 + 1e-6)), N)
@@ -295,6 +385,110 @@ function extinguish!(integ, c::Ctx)
     else
         schedule!(integ, c, m)
     end
+    nothing
+end
+
+# ---- state-dependent rates ---------------------------------------------------
+
+function clamp_rates(r, m)
+    v = r isa AbstractArray ? Float64.(vec(r)) : fill(Float64(r), m)
+    length(v) == m || (v = repeat(v, outer = cld(m, length(v)))[1:m])
+    [isfinite(x) && x > 0 ? x : 0.0 for x in v]
+end
+
+# per-species speciation rates s, extinction rates e, the clade check rate, and
+# (when needed) the Hessians, for state u
+function hazard_rates(p, hz, u)
+    d = p.d
+    m = nspecies(u, d)
+    m == 0 && return zeros(0), zeros(0), 0.0, nothing
+    U = reshape(u[1:m*(d+1)], d + 1, m)
+    X = permutedims(U[1:d, :])
+    N = U[d+1, :]
+    G, H = grad_hess(p.growth, X, N, p.par, hz.needH)
+    Hv = H === nothing ? zeros(m) : [top_curv(H, i, d)[1] for i in 1:m]
+    s = hz.spec_fn === nothing ? zeros(m) : clamp_rates(hz.spec_fn(X, N, G, Hv, hz.rpar), m)
+    s .+= hz.lineage ? hz.rate : hz.rate / m
+    e = hz.ext_fn === nothing ? zeros(m) : clamp_rates(hz.ext_fn(X, N, G, Hv, hz.rpar), m)
+    e .+= hz.ext_rate
+    s, e, hz.check, H
+end
+
+function total_rate(p, hz, u)
+    s, e, chk, _ = hazard_rates(p, hz, u)
+    sum(s) + sum(e) + chk
+end
+
+const GL_X = (-sqrt(3 / 5), 0.0, sqrt(3 / 5))
+const GL_W = (5 / 9, 8 / 9, 5 / 9)
+
+# integral of the total rate over [a, b] within the current step (3-point
+# Gauss-Legendre on the solver's interpolant)
+function hz_integral(integ, c::Ctx, a, b)
+    b <= a && return 0.0
+    ca, cb, cv = c.hz_cache
+    (ca == a && cb == b) && return cv
+    mid, half = (a + b) / 2, (b - a) / 2
+    v = 0.0
+    for q in 1:3
+        v += GL_W[q] * total_rate(integ.p, c.hz, integ(mid + half * GL_X[q]))
+    end
+    v *= half
+    c.hz_cache = (a, b, v)
+    v
+end
+
+# add the hazard accumulated since hz_t; called at the end of every step and
+# before anything modifies the state
+function flush!(integ, c::Ctx)
+    c.hz_acc += hz_integral(integ, c, c.hz_t, integ.t)
+    c.hz_t = integ.t
+    nothing
+end
+
+function hazard_event!(integ, c::Ctx)
+    flush!(integ, c)
+    s, e, chk, H = hazard_rates(integ.p, c.hz, integ.u)
+    S, Ex = sum(s), sum(e)
+    tot = S + Ex + chk
+    v, uu = c.V[c.k_e], c.U[c.k_e]
+    c.k_e += 1
+    if tot > 0
+        if v < S / tot
+            place!(integ, c, pick(s, uu), H)
+        elseif v < (S + Ex) / tot
+            remove_one!(integ, c, pick(e, uu))
+        else
+            cull!(integ, c, c.thr)
+        end
+    end
+    if !c.checks && c.thr > 0 && nspecies(integ.u, c.d) > 0
+        cull!(integ, c, c.thr * (1 + 1e-6))
+    end
+    c.hz_acc = 0.0
+    c.hz_t = integ.t
+    if c.k_e > length(c.E)
+        c.hit_max_events = true
+        c.hz_target = Inf
+    else
+        c.hz_target = c.E[c.k_e]
+    end
+    nspecies(integ.u, c.d) == 0 && terminate!(integ)
+    nothing
+end
+
+function pick(w, u)
+    cw = cumsum(w) ./ sum(w)
+    i = findfirst(>=(u), cw)
+    i === nothing ? length(w) : i
+end
+
+function remove_one!(integ, c::Ctx, r)
+    d = c.d
+    push!(c.log_t, integ.t); push!(c.log_ev, "extinction"); push!(c.log_id, c.ids[r]); push!(c.log_parent, -1)
+    deleteat!(c.ids, r)
+    deleteat!(integ, collect(((r-1)*(d+1)+1):(r*(d+1))))
+    SciMLBase.u_modified!(integ, true)
     nothing
 end
 
@@ -317,7 +511,9 @@ end
 function run(growth, par, vr, X0, N0, ids0, times, E, U, Z, rate, lineage, jump, daughter_N, thr,
              max_species, alg_name, rtol, atol, stochastic, trait_sd, demog_sd, seed,
              V, checks, check_rate, birth_thr, env_sd, turnover = nothing, trait_N_ref = 0.0,
-             trait_N_floor = 1e-3, floor_N = 0.0, dt = 0.0)
+             trait_N_floor = 1e-3, floor_N = 0.0, dt = 0.0, hz_on = false, spec_fn = nothing,
+             ext_fn = nothing, rpar = NamedTuple(), ext_rate = 0.0, split = false, split_N = 0.5,
+             needH = false)
     N0 = asvec(N0)
     X0 = reshape(asvec(X0), length(N0), :)
     d = size(X0, 2)
@@ -334,14 +530,33 @@ function run(growth, par, vr, X0, N0, ids0, times, E, U, Z, rate, lineage, jump,
             asvec(U), reshape(asvec(Z), length(asvec(E)), d), Float64(rate),
             Bool(lineage), asvec(jump), Float64(daughter_N), Float64(thr), Int(max_species),
             tmax, Float64[], String[], Int[], Int[], false, false,
-            Bool(checks), Float64(check_rate), Float64(birth_thr), asvec(V), true)
-    c.t_next = t0 + draw_wait!(c, length(N0))
+            Bool(checks), Float64(check_rate), Float64(birth_thr), asvec(V), true,
+            Bool(hz_on),
+            (spec_fn = spec_fn, ext_fn = ext_fn, rpar = rpar, rate = Float64(rate), lineage = Bool(lineage),
+             ext_rate = Float64(ext_rate), check = Bool(checks) ? Float64(check_rate) : 0.0,
+             needH = Bool(needH)),
+            0.0, t0, Inf, Bool(split), Float64(split_N), (NaN, NaN, 0.0))
+    if c.hazard
+        c.hz_target = c.E[1]
+    else
+        c.t_next = t0 + draw_wait!(c, length(N0))
+    end
     tstops = c.t_next < tmax ? [c.t_next] : Float64[]
 
     saved = SavedValues(Float64, Tuple{Vector{Float64},Vector{Int}})
     cbs = Any[SavingCallback((u, t, integ) -> (copy(u), copy(c.ids)), saved; saveat = times),
               DiscreteCallback((u, t, integ) -> t == c.t_next, integ -> event!(integ, c);
                                save_positions = (false, false))]
+    if c.hazard
+        # accumulate the hazard at the end of every step, before other callbacks
+        # change the state; an event fires when the accumulated hazard reaches
+        # the next exponential threshold
+        push!(cbs, DiscreteCallback((u, t, integ) -> true, integ -> flush!(integ, c);
+                                    save_positions = (false, false)))
+        push!(cbs, ContinuousCallback((u, t, integ) -> c.hz_acc + hz_integral(integ, c, c.hz_t, t) - c.hz_target,
+                                      integ -> hazard_event!(integ, c), nothing;
+                                      save_positions = (false, false), interp_points = 0))
+    end
     # abundance floor, tested after every step: species below it are removed at
     # once (with clade-scope speciation the pending event time is kept; with
     # lineage scope it is redrawn for the new richness)
@@ -403,6 +618,10 @@ function run_named(gname, pname, args...)
     if length(a) >= 27
         a[27] = a[27] == "" ? nothing : getfield(Main, Symbol(a[27]))
     end
+    for j in (33, 34)
+        length(a) >= j && (a[j] = a[j] == "" ? nothing : getfield(Main, Symbol(a[j])))
+    end
+    length(a) >= 35 && (a[35] = a[35] == "" ? NamedTuple() : getfield(Main, Symbol(a[35])))
     run(getfield(Main, Symbol(gname)), getfield(Main, Symbol(pname)), a...)
 end
 

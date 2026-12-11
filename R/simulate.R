@@ -114,7 +114,11 @@ eed_simulate <- function(model, state, times, events = eed_events(),
   streams <- draw_streams(events, d)
   t0 <- proc.time()[["elapsed"]]
   run <- switch(backend,
-    rtmb = run_rtmb(model, state, times, events, streams, method %||% "lsoda", rtol, atol, verbose),
+    rtmb = if (isTRUE(events$hazard)) {
+      run_rtmb_hazard(model, state, times, events, streams, method %||% "lsoda", rtol, atol, verbose)
+    } else {
+      run_rtmb(model, state, times, events, streams, method %||% "lsoda", rtol, atol, verbose)
+    },
     julia = run_julia(model, state, times, events, streams, noise, method, rtol, atol, verbose, dt))
   if (identical(run$stopped, "max_species")) {
     warning(runaway_message(events, run$t_end, run$events), call. = FALSE)

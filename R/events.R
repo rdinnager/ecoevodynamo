@@ -26,12 +26,40 @@
 #'   removes a species when it falls below one individual, and keeps the
 #'   noise, which grows as `sqrt(N)`, away from `N = 0`.
 #'
+#' * **State-dependent rates.** `speciation_rate` may instead be a function,
+#'   and `extinction_rate` a function or a constant, giving each species its
+#'   own rate from the current community. A rate function has arguments
+#'   `(X, N, G, H, par)`: the trait matrix, the abundances, the selection
+#'   gradient `G` (one row per species: the derivative of invasion fitness with
+#'   respect to the traits, at the species' own traits), `H` (for each species
+#'   the largest eigenvalue of the Hessian of invasion fitness at its own
+#'   traits: positive where selection is disruptive in some direction), and
+#'   `rate_par`. It returns one rate per species (negative or non-finite
+#'   values count as 0) and is written under the same rules as a growth
+#'   function (see [eed_model()]), so that both backends can run it.
+#'   [eed_rate_branching()] is a built-in speciation rate for splitting at
+#'   evolutionary branching points. Events then occur when the total rate,
+#'   integrated through time, reaches an exponential threshold, which is exact
+#'   for rates that change continuously; the species involved is chosen in
+#'   proportion to its rate. A constant `speciation_rate` and `check_rate` are
+#'   added to these rates (a constant clade rate is shared equally among
+#'   species), and `birth_extinction_N` is not used.
+#' * **Placement.** With `placement = "jump"` the daughter starts at the
+#'   parent's traits plus normal noise (sd `jump_sd`), at abundance
+#'   `daughter_N`. With `placement = "split"` the parent splits in two along
+#'   the direction in which invasion fitness curves upward most strongly (the
+#'   leading eigenvector of its Hessian): parent and daughter move `jump_sd`
+#'   (its first element) in opposite directions, and the daughter takes a
+#'   fraction `split_N` of the parent's abundance. Split placement uses the
+#'   state-dependent machinery even with a constant rate.
+#'
 #' Waiting times are redrawn after every event (the process is memoryless, so
 #' this is exact for constant rates). When check events are on, speciation and
 #' checks compete: the waiting time uses their total rate and the event type is
 #' drawn in proportion to the two rates.
 #'
-#' @param speciation_rate Speciation rate (0 for none).
+#' @param speciation_rate Speciation rate (0 for none), or a function of the
+#'   community giving each species its own rate; see Details.
 #' @param scope `"lineage"` or `"clade"`; see Details.
 #' @param jump_sd Standard deviation of the daughter's trait offset; a scalar or
 #'   one value per trait.
@@ -43,6 +71,14 @@
 #'   (`extinction = "checks"`).
 #' @param floor_N Abundance below which a species is removed at once (0 for
 #'   none; Julia backend only). See Details.
+#' @param extinction_rate Per-species extinction rate: a constant, or a
+#'   function like `speciation_rate`; see Details.
+#' @param rate_par Named list of parameters passed to rate functions as
+#'   `par` (merged with any attached to the function, as by
+#'   [eed_rate_branching()]).
+#' @param placement `"jump"` or `"split"`; see Details.
+#' @param split_N With `placement = "split"`, the fraction of the parent's
+#'   abundance given to the daughter.
 #' @param max_events Upper limit on the number of events in one simulation.
 #' @param max_species Upper limit on simultaneous species. A safety limit: if
 #'   richness passes it, the simulation stops early with a warning and returns
@@ -56,9 +92,35 @@ eed_events <- function(speciation_rate = 0, scope = c("lineage", "clade"), jump_
                        daughter_N = 0.005, extinction_N = 1e-3,
                        extinction = c("threshold", "checks"), check_rate = 0.005,
                        birth_extinction_N = 1e-4,
-                       max_events = 10000L, max_species = 200L, floor_N = 0) {
+                       max_events = 10000L, max_species = 200L, floor_N = 0,
+                       extinction_rate = 0, rate_par = list(),
+                       placement = c("jump", "split"), split_N = 0.5) {
   scope <- match.arg(scope)
   extinction <- match.arg(extinction)
+  placement <- match.arg(placement)
+  rate_fn <- function(f, what) {
+    if (!is.function(f)) return(NULL)
+    if (!identical(names(formals(f)), c("X", "N", "G", "H", "par"))) {
+      stop("A `", what, "` function must have arguments (X, N, G, H, par), in that order.", call. = FALSE)
+    }
+    f
+  }
+  speciation_fn <- rate_fn(speciation_rate, "speciation_rate")
+  extinction_fn <- rate_fn(extinction_rate, "extinction_rate")
+  rate_par <- c(attr(speciation_fn, "rate_par"), attr(extinction_fn, "rate_par"), rate_par)
+  if (length(rate_par) && (is.null(names(rate_par)) || any(names(rate_par) == "") ||
+                           !all(vapply(rate_par, function(p) is.numeric(p) && all(is.finite(p)), TRUE)))) {
+    stop("`rate_par` must be a named list of finite numbers.", call. = FALSE)
+  }
+  rate_par <- rate_par[!duplicated(names(rate_par), fromLast = TRUE)]
+  if (!is.null(speciation_fn)) speciation_rate <- 0
+  if (!is.null(extinction_fn)) extinction_rate <- 0
+  stopifnot(is.numeric(extinction_rate), extinction_rate >= 0, split_N > 0, split_N < 1)
+  hazard <- !is.null(speciation_fn) || !is.null(extinction_fn) || extinction_rate > 0 ||
+    placement == "split"
+  if (placement == "split" && speciation_rate == 0 && is.null(speciation_fn)) {
+    warning("`placement = \"split\"` has no effect without speciation.", call. = FALSE)
+  }
   stopifnot(check_rate >= 0, birth_extinction_N >= 0, floor_N >= 0)
   if (floor_N >= daughter_N) {
     stop("`floor_N` must be below `daughter_N`, or new species die at birth.", call. = FALSE)
@@ -73,15 +135,25 @@ eed_events <- function(speciation_rate = 0, scope = c("lineage", "clade"), jump_
                  extinction = extinction, check_rate = check_rate,
                  birth_extinction_N = birth_extinction_N,
                  max_events = as.integer(max_events), max_species = as.integer(max_species),
-                 floor_N = floor_N),
+                 floor_N = floor_N, speciation_fn = speciation_fn, extinction_fn = extinction_fn,
+                 extinction_rate = extinction_rate, rate_par = rate_par, placement = placement,
+                 split_N = split_N, hazard = hazard),
             class = "eed_events")
 }
 
 #' @export
 print.eed_events <- function(x, ...) {
   cat("<eed_events>\n")
-  cat("  speciation:", x$speciation_rate, "per", x$scope, "; jump sd", format(x$jump_sd),
-      "; daughter N", x$daughter_N, "\n")
+  if (!is.null(x$speciation_fn)) {
+    cat("  speciation: state-dependent rate function", if (x$speciation_rate > 0)
+      paste("plus", x$speciation_rate, "per", x$scope), "\n")
+  } else {
+    cat("  speciation:", x$speciation_rate, "per", x$scope, "\n")
+  }
+  cat("  placement:", x$placement, "; jump sd", format(x$jump_sd),
+      if (x$placement == "jump") paste("; daughter N", x$daughter_N) else paste("; split fraction", x$split_N), "\n")
+  if (!is.null(x$extinction_fn)) cat("  extinction: state-dependent rate function\n")
+  if (isTRUE(x$extinction_rate > 0)) cat("  extinction: rate", x$extinction_rate, "per species\n")
   if (x$extinction == "threshold") {
     cat("  extinction when N reaches", x$extinction_N, "\n")
   } else {

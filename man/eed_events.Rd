@@ -15,11 +15,16 @@ eed_events(
   birth_extinction_N = 1e-04,
   max_events = 10000L,
   max_species = 200L,
-  floor_N = 0
+  floor_N = 0,
+  extinction_rate = 0,
+  rate_par = list(),
+  placement = c("jump", "split"),
+  split_N = 0.5
 )
 }
 \arguments{
-\item{speciation_rate}{Speciation rate (0 for none).}
+\item{speciation_rate}{Speciation rate (0 for none), or a function of the
+community giving each species its own rate; see Details.}
 
 \item{scope}{\code{"lineage"} or \code{"clade"}; see Details.}
 
@@ -48,6 +53,18 @@ expect a community that large.}
 
 \item{floor_N}{Abundance below which a species is removed at once (0 for
 none; Julia backend only). See Details.}
+
+\item{extinction_rate}{Per-species extinction rate: a constant, or a
+function like \code{speciation_rate}; see Details.}
+
+\item{rate_par}{Named list of parameters passed to rate functions as
+\code{par} (merged with any attached to the function, as by
+\code{\link[=eed_rate_branching]{eed_rate_branching()}}).}
+
+\item{placement}{\code{"jump"} or \code{"split"}; see Details.}
+
+\item{split_N}{With \code{placement = "split"}, the fraction of the parent's
+abundance given to the daughter.}
 }
 \value{
 An object of class \code{eed_events}.
@@ -79,6 +96,32 @@ solver step, whichever extinction rule is in force. With demographic noise
 on a scale of \code{Omega} individuals per unit abundance, \code{floor_N = 1/Omega}
 removes a species when it falls below one individual, and keeps the
 noise, which grows as \code{sqrt(N)}, away from \code{N = 0}.
+\item \strong{State-dependent rates.} \code{speciation_rate} may instead be a function,
+and \code{extinction_rate} a function or a constant, giving each species its
+own rate from the current community. A rate function has arguments
+\verb{(X, N, G, H, par)}: the trait matrix, the abundances, the selection
+gradient \code{G} (one row per species: the derivative of invasion fitness with
+respect to the traits, at the species' own traits), \code{H} (for each species
+the largest eigenvalue of the Hessian of invasion fitness at its own
+traits: positive where selection is disruptive in some direction), and
+\code{rate_par}. It returns one rate per species (negative or non-finite
+values count as 0) and is written under the same rules as a growth
+function (see \code{\link[=eed_model]{eed_model()}}), so that both backends can run it.
+\code{\link[=eed_rate_branching]{eed_rate_branching()}} is a built-in speciation rate for splitting at
+evolutionary branching points. Events then occur when the total rate,
+integrated through time, reaches an exponential threshold, which is exact
+for rates that change continuously; the species involved is chosen in
+proportion to its rate. A constant \code{speciation_rate} and \code{check_rate} are
+added to these rates (a constant clade rate is shared equally among
+species), and \code{birth_extinction_N} is not used.
+\item \strong{Placement.} With \code{placement = "jump"} the daughter starts at the
+parent's traits plus normal noise (sd \code{jump_sd}), at abundance
+\code{daughter_N}. With \code{placement = "split"} the parent splits in two along
+the direction in which invasion fitness curves upward most strongly (the
+leading eigenvector of its Hessian): parent and daughter move \code{jump_sd}
+(its first element) in opposite directions, and the daughter takes a
+fraction \code{split_N} of the parent's abundance. Split placement uses the
+state-dependent machinery even with a constant rate.
 }
 
 Waiting times are redrawn after every event (the process is memoryless, so

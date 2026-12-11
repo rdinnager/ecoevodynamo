@@ -284,7 +284,7 @@ draw_community <- function(sim, fr, traits, surface, fixed, colour_by, sc, n_gri
     x <- sc$cols[1]
     rows$value <- rows[[x]]
     p <- ggplot2::ggplot()
-    scale_y <- ggplot2::scale_y_continuous(limits = c(0, sc$N_max * 1.05), name = "Abundance")
+    scale_y <- ggplot2::scale_y_continuous(limits = c(0, sc$N_max * 1.05), name = "Abundance", oob = scales_squish)
     if (!is.null(surface)) {
       gx <- seq(sc$limits[[1]][1], sc$limits[[1]][2], length.out = n_grid)
       fx <- if (is.data.frame(fixed)) fixed else as.data.frame(as.list(fixed %||% c(x0 = 0)))
@@ -307,7 +307,7 @@ draw_community <- function(sim, fr, traits, surface, fixed, colour_by, sc, n_gri
         guide = if (length(unique(curves$curve)) > 1) "legend" else "none", name = NULL)
       lab <- if (identical(surface, "fitness")) "Invasion fitness" else "Surface"
       scale_y <- ggplot2::scale_y_continuous(
-        limits = c(0, sc$N_max * 1.05), name = "Abundance",
+        limits = c(0, sc$N_max * 1.05), name = "Abundance", oob = scales_squish,
         sec.axis = ggplot2::sec_axis(~ . / a + rng[1], name = lab))
     }
     p <- p + ggplot2::geom_segment(data = rows, mapping = utils::modifyList(
@@ -350,11 +350,9 @@ draw_community <- function(sim, fr, traits, surface, fixed, colour_by, sc, n_gri
     p <- p + ggplot2::geom_point(data = rows, mapping = utils::modifyList(
       col_aes, ggplot2::aes(.data$x, .data$y, size = .data$N)), alpha = 0.85) +
       ggplot2::scale_size_area(max_size = 6, limits = c(0, sc$N_max), name = "Abundance") +
-      ggplot2::scale_x_continuous(limits = sc$limits[[1]], name = trait_label(traits[1]),
-                                  expand = c(0, 0)) +
-      ggplot2::scale_y_continuous(limits = sc$limits[[2]], name = trait_label(traits[2]),
-                                  expand = c(0, 0)) +
-      ggplot2::coord_fixed()
+      ggplot2::scale_x_continuous(name = trait_label(traits[1])) +
+      ggplot2::scale_y_continuous(name = trait_label(traits[2])) +
+      ggplot2::coord_fixed(xlim = sc$limits[[1]], ylim = sc$limits[[2]], expand = FALSE)
   }
   ## the time goes in a label inside the panel, not a title
   p + colour_scale(colour_by, all_vals) +

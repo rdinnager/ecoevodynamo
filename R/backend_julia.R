@@ -102,6 +102,36 @@ julia_define <- function(model) {
   out
 }
 
+## Define an events object's rate functions and their parameters in Julia;
+## returns the Julia names ("" where there is none).
+julia_define_rates <- function(events) {
+  julia_init()
+  fns <- list(spec = events$speciation_fn, ext = events$extinction_fn)
+  key <- paste(c("rates", deparse(fns$spec), deparse(fns$ext),
+                 deparse(events$rate_par, control = "digits17")), collapse = "\n")
+  hit <- match(key, .jl$keys)
+  if (!is.na(hit)) return(.jl$names[[hit]])
+  .jl$n <- .jl$n + 1L
+  n <- .jl$n
+  out <- c(spec = "", ext = "", par = sprintf("eed_rate_par_%d", n))
+  par <- events$rate_par
+  par_src <- if (length(par)) {
+    paste0("(", paste(sprintf("%s = %s", vapply(names(par), jl_name, ""),
+                              vapply(par, jl_literal, "")), collapse = ", "), ",)")
+  } else "NamedTuple()"
+  src <- paste0("const ", out[["par"]], " = ", par_src)
+  for (k in c("spec", "ext")) {
+    if (!is.null(fns[[k]])) {
+      out[[k]] <- sprintf("eed_rate_%s_%d", k, n)
+      src <- paste0(src, "\n", eed_translate_julia(fns[[k]], out[[k]]))
+    }
+  }
+  JuliaConnectoR::juliaEval(paste0(src, "\nnothing"))
+  .jl$keys <- c(.jl$keys, key)
+  .jl$names <- c(.jl$names, list(out))
+  out
+}
+
 julia_rhs <- function(model, X, N) {
   nm <- julia_define(model)
   d <- ncol(X)
@@ -156,6 +186,9 @@ run_julia <- function(model, state, times, events, streams, noise, method, rtol,
   if (!stochastic) noise <- eed_noise()
   if (!length(noise$trait_sd) %in% c(1, d)) stop("`trait_sd` must have length 1 or ", d, ".", call. = FALSE)
   seed <- sample.int(.Machine$integer.max, 1)
+  hz_on <- isTRUE(events$hazard)
+  hz <- if (hz_on) hazard_setup(events) else list()
+  rn <- if (hz_on) julia_define_rates(events) else c(spec = "", ext = "", par = "")
   r <- JuliaConnectoR::juliaCall(
     "EED.run_named", nm[["growth"]], nm[["par"]], as.numeric(rep_len(model$evo_rate, d)),
     state$X, as.numeric(state$N), as.numeric(state$ids), as.numeric(times),
@@ -167,7 +200,9 @@ run_julia <- function(model, state, times, events, streams, noise, method, rtol,
     as.numeric(events$birth_extinction_N), as.numeric(noise$environmental_sd), nm[["turnover"]],
     as.numeric(if (is.null(noise$trait_N_ref)) 0 else noise$trait_N_ref),
     as.numeric(if (is.null(noise$trait_N_floor)) 1e-3 else noise$trait_N_floor),
-    as.numeric(if (is.null(events$floor_N)) 0 else events$floor_N), as.numeric(dt))
+    as.numeric(if (is.null(events$floor_N)) 0 else events$floor_N), as.numeric(dt),
+    hz_on, rn[["spec"]], rn[["ext"]], rn[["par"]], as.numeric(events$extinction_rate %||% 0),
+    identical(events$placement, "split"), as.numeric(events$split_N %||% 0.5), hz$needH %||% FALSE)
   if (!r$retcode %in% c("Success", "Terminated")) {
     warning("Julia solver returned ", r$retcode, "; returning what was computed.", call. = FALSE)
   }

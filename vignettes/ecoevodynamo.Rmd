@@ -227,9 +227,45 @@ eed_plot_tree(sim4)
 eed_plot_richness(sim4)
 ```
 
+## 4. Speciation that comes from the model
+
+In section 1, new species arose at a fixed rate and the model decided only
+whether they persisted. Rates can instead be functions of the community: give
+`eed_events()` a function of the traits `X`, abundances `N`, selection gradients
+`G` and curvatures `H` (for each species, the largest eigenvalue of the Hessian
+of invasion fitness at its own traits, computed by automatic differentiation).
+`eed_rate_branching()` is a built-in rate of this kind: it is positive only
+where the selection gradient is close to zero and invasion fitness curves
+upward, which is the condition for an evolutionary branching point. With
+`placement = "split"`, the species then divides in two along the direction of
+disruptive selection, rather than producing a daughter displaced at random.
+
+```{r emergent}
+ev <- eed_events(speciation_rate = eed_rate_branching(rate = 1, curv_min = 0.5),
+                 placement = "split", jump_sd = 0.05)
+sim5 <- eed_simulate(macarthur, eed_state(X = matrix(-1.5, 1, 1), N = 0.3),
+                     times = seq(0, 3000, by = 10), events = ev,
+                     backend = "rtmb", seed = 1)
+sim5
+eed_plot_traits(sim5)
+```
+
+The first split happens when the ancestor reaches the peak, where
+\(H = 1/\sigma_C^2 - 1/\sigma_K^2 > 0\). Each later split happens where
+the community has again left a species at a fitness minimum. `curv_min` sets
+the weakest disruptive selection that still causes a split, and the
+radiation stops once no species exceeds it. With \(\sigma_C > \sigma_K\) the
+peak is a fitness maximum, \(H < 0\), and no split ever occurs.
+
+Extinction rates can depend on the state in the same way, through
+`extinction_rate`. Events under state-dependent rates are timed by
+integrating the total rate along the solution, so both backends give the same
+event sequence for the same seed.
+
 ## Where to go next
 
-* `?eed_events`: speciation and extinction rules.
+* `?eed_events`: speciation and extinction rules, including state-dependent
+  rates; `?eed_rate_branching`.
 * `?eed_noise` and `?eed_simulate`: stochastic dynamics (trait drift and
   demographic noise) with the Julia backend, and how to choose and check a
   solver for them.

@@ -9,6 +9,13 @@
 * Speciation and extinction events (`eed_events()`), with a shared random event
   stream so a seed gives the same event sequence on either backend, and
   phylogenies from the event log (`eed_tree()`).
+* State-dependent speciation and extinction rates: `speciation_rate` and
+  `extinction_rate` in `eed_events()` may be functions of the traits,
+  abundances, selection gradients and fitness curvatures of the current
+  community, on both backends. Events are timed by integrating the total rate
+  along the solution. `eed_rate_branching()` makes speciation happen at
+  evolutionary branching points, and `placement = "split"` divides a species
+  along the direction of disruptive selection.
 * Stochastic dynamics on the Julia backend (`eed_noise()`): trait drift scaled
   by abundance, environmental noise, and demographic noise scaled by turnover.
   Demographic noise can be integrated with `method = "FellerSplit"` (an exact
