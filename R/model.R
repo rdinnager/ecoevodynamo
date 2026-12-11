@@ -20,8 +20,10 @@
 #' no effect, and that the model has no terms for a species' interaction with
 #' itself other than those that follow from its traits; [eed_simulate()]
 #' checks both on the initial community. Evaluating the extra species doubles
-#' the size of the community the function sees, so this form is slower than the
-#' individual form (about four times, for pairwise interactions).
+#' the size of the community the function sees, so this form can be slower than
+#' the individual form: in timings of a pairwise competition model with 100 to
+#' 200 species, two to five times slower on the Julia backend, and about the
+#' same on the RTMB backend.
 #'
 #' **Individual form**, `growth(y, X, N, par)`: the per-capita growth rate of
 #' individuals with traits `y` (a matrix, one row per individual) in the
