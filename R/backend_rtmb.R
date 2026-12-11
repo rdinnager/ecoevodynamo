@@ -23,7 +23,9 @@ rtmb_rhs_tape <- function(model, m, d, y0) {
   rhs <- function(st) {
     xs <- st[seq_len(nd)]; N <- st[nd + seq_len(m)]
     G <- J(c(xs, xs, N))[seq_len(nd)]
-    g <- growth(RTMB::matrix(xs, m, d), RTMB::matrix(xs, m, d), N, par)
+    Xs <- RTMB::matrix(xs, m, d)
+    ## community form: the residents' own growth rates need no variants
+    g <- if (is.null(model$dynamics)) growth(Xs, Xs, N, par) else model$dynamics(Xs, N, par)
     c(vr * (if (evo_N(model)) rep(N, d) else 1) * G, N * g)
   }
   tape <- RTMB::MakeTape(rhs, y0)

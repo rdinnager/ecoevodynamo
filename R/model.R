@@ -257,7 +257,7 @@ unpack_state <- function(y, d) {
 rhs_reference <- function(model, X, N, h = 1e-6) {
   m <- nrow(X); d <- ncol(X)
   vr <- rep_len(model$evo_rate, d)
-  g0 <- model$growth(X, X, N, model$par)
+  g0 <- if (is.null(model$dynamics)) model$growth(X, X, N, model$par) else model$dynamics(X, N, model$par)
   G <- matrix(0, m, d)
   for (k in seq_len(d)) {
     Yp <- X; Yp[, k] <- Yp[, k] + h
